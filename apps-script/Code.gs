@@ -34,7 +34,7 @@ const HOJAS = {
 function doGet() {
   return HtmlService.createTemplateFromFile('Index').evaluate()
     .setTitle('Review Conformidad')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 

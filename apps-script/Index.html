@@ -82,10 +82,11 @@
                font-weight:700; font-size:15px; }
   .visor-x { width:44px; height:44px; padding:0; border-radius:50%; background:rgba(255,255,255,.15);
              color:#fff; font-size:22px; font-weight:700; display:flex; align-items:center; justify-content:center; }
-  .visor-cuerpo { flex:1; overflow:auto; display:flex; align-items:center; justify-content:center; -webkit-overflow-scrolling:touch; }
-  .visor-cuerpo img { max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; }
-  .visor-cuerpo.zoom { display:block; }
-  .visor-cuerpo.zoom img { max-width:none; max-height:none; width:250%; cursor:zoom-out; }
+  html, body { touch-action: pan-x pan-y; }   /* sin zoom de la página; solo la foto se amplía */
+  .visor-cuerpo { flex:1; overflow:hidden; display:flex; align-items:center; justify-content:center; touch-action:none; }
+  .visor-cuerpo img { max-width:100%; max-height:100%; object-fit:contain; transform-origin:0 0;
+                      user-select:none; -webkit-user-drag:none; touch-action:none; }
+  .visor-cuerpo img.animar { transition: transform .2s ease; }
   .visor-pie { color:rgba(255,255,255,.6); font-size:12px; text-align:center; padding:8px 0 14px; }
   .fotos .mini span { position:absolute; left:0; right:0; bottom:3px; text-align:center; font-size:10px; font-weight:800;
                       color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.6); }
@@ -250,8 +251,8 @@
 <div id="visor" class="visor oculto" onclick="if(event.target===this)cerrarFoto()">
   <div class="visor-top"><span id="visorTit"></span>
     <button class="visor-x" aria-label="Cerrar" onclick="cerrarFoto()">✕</button></div>
-  <div class="visor-cuerpo" id="visorCuerpo" onclick="if(event.target===this)cerrarFoto()"><img id="visorImg" alt="Foto de la conformidad" onclick="zoomFoto()"></div>
-  <div class="visor-pie">Toca la foto para acercar o alejar</div>
+  <div class="visor-cuerpo" id="visorCuerpo" onclick="if(event.target===this)cerrarFoto()"><img id="visorImg" alt="Foto de la conformidad" draggable="false"></div>
+  <div class="visor-pie">Toca dos veces o usa dos dedos para acercar</div>
 </div>
 
 <!-- Botón flotante inteligente: ↓ al bajar, ↑ al subir; se oculta al dejar de deslizar -->
@@ -430,8 +431,8 @@
     const f = fotos[i]; if (!f) return;
     document.getElementById('visorImg').src = f.url;
     document.getElementById('visorTit').textContent = `Foto ${i + 1} de ${fotos.length}`;
-    document.getElementById('visorCuerpo').classList.remove('zoom');
     document.getElementById('visor').classList.remove('oculto');
+    zoomReset();
     document.body.style.overflow = 'hidden';
     fab.classList.remove('visible');
     // El botón "atrás" del celular cierra la foto en vez de salir de la app
@@ -445,7 +446,72 @@
     document.getElementById('visorImg').src = '';
     if (!desdeAtras) { try { if (history.state && history.state.visor) history.back(); } catch (e) {} }
   }
-  function zoomFoto() { document.getElementById('visorCuerpo').classList.toggle('zoom'); }
+  /* Zoom de la foto: dos dedos (pellizcar), doble toque, y arrastrar cuando está ampliada */
+  const zf = { s: 1, x: 0, y: 0, ptrs: new Map(), ini: null, ultToque: 0, ultX: 0, ultY: 0, movio: false };
+  function zoomAplicar(animar) {
+    const img = document.getElementById('visorImg');
+    const w = img.offsetWidth, hh = img.offsetHeight;
+    zf.s = Math.min(5, Math.max(1, zf.s));
+    if (zf.s === 1) { zf.x = 0; zf.y = 0; }
+    // que la foto no se salga de su recuadro
+    zf.x = Math.min(0, Math.max(w - w * zf.s, zf.x));
+    zf.y = Math.min(0, Math.max(hh - hh * zf.s, zf.y));
+    img.classList.toggle('animar', !!animar);
+    img.style.transform = `translate(${zf.x}px, ${zf.y}px) scale(${zf.s})`;
+  }
+  function zoomReset() { zf.s = 1; zf.x = 0; zf.y = 0; zf.ptrs.clear(); zf.ini = null; zoomAplicar(false); }
+  // punto de la pantalla -> coordenadas dentro de la foto sin transformar
+  function zoomBase(cx, cy) {
+    const r = document.getElementById('visorImg').getBoundingClientRect();
+    return { x: cx - (r.left - zf.x), y: cy - (r.top - zf.y) };
+  }
+  function zoomEn(nuevo, cx, cy, animar) {   // amplía manteniendo fijo el punto (cx, cy)
+    const p = zoomBase(cx, cy);
+    zf.x = p.x - (p.x - zf.x) * (nuevo / zf.s);
+    zf.y = p.y - (p.y - zf.y) * (nuevo / zf.s);
+    zf.s = nuevo; zoomAplicar(animar);
+  }
+  (function () {
+    const img = document.getElementById('visorImg');
+    const dist = () => { const [a, b] = [...zf.ptrs.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+    const medio = () => { const [a, b] = [...zf.ptrs.values()]; return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+    img.addEventListener('pointerdown', e => {
+      img.setPointerCapture(e.pointerId);
+      zf.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      zf.movio = false;
+      if (zf.ptrs.size === 2) { const m = medio(); zf.ini = { d: dist(), s: zf.s, mx: m.x, my: m.y }; }
+    });
+    img.addEventListener('pointermove', e => {
+      const prev = zf.ptrs.get(e.pointerId); if (!prev) return;
+      const dx = e.clientX - prev.x, dy = e.clientY - prev.y;
+      zf.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (Math.abs(dx) + Math.abs(dy) > 2) zf.movio = true;
+      if (zf.ptrs.size === 2 && zf.ini) {
+        const m = medio();
+        zoomEn(zf.ini.s * dist() / zf.ini.d, m.x, m.y, false);
+        zf.x += m.x - zf.ini.mx; zf.y += m.y - zf.ini.my; zf.ini.mx = m.x; zf.ini.my = m.y;
+        zoomAplicar(false);
+      } else if (zf.ptrs.size === 1 && zf.s > 1) {
+        zf.x += dx; zf.y += dy; zoomAplicar(false);
+      }
+    });
+    const soltar = e => {
+      if (!zf.ptrs.has(e.pointerId)) return;
+      zf.ptrs.delete(e.pointerId);
+      if (zf.ptrs.size < 2) zf.ini = null;
+      if (e.type !== 'pointerup' || zf.ptrs.size || zf.movio) return;
+      // doble toque: acerca donde se tocó, o vuelve al tamaño normal
+      const ahora = Date.now();
+      if (ahora - zf.ultToque < 320 && Math.hypot(e.clientX - zf.ultX, e.clientY - zf.ultY) < 40) {
+        if (zf.s > 1.05) { zf.s = 1; zoomAplicar(true); } else zoomEn(2.5, e.clientX, e.clientY, true);
+        zf.ultToque = 0;
+      } else { zf.ultToque = ahora; zf.ultX = e.clientX; zf.ultY = e.clientY; }
+    };
+    img.addEventListener('pointerup', soltar);
+    img.addEventListener('pointercancel', soltar);
+  })();
+  // en iPhone, Safari ignora el bloqueo de zoom de la página: se corta el gesto aquí
+  document.addEventListener('gesturestart', e => e.preventDefault());
   window.addEventListener('popstate', () => cerrarFoto(true));
   document.addEventListener('keydown', e => { if (e.key === 'Escape') cerrarFoto(); });
 
