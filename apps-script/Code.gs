@@ -392,12 +392,14 @@ function leerConIA_(props, prompt, base64, mime) {
         return { texto: (((json.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '{}', fuente: 'Gemini' };
       }
     } catch (e) {
-      console.warn('IA ' + ia + ' falló: ' + e.message);
-      errores.push(e.message);
+      console.warn('Lector ' + ia + ' falló: ' + e.message);
+      const nombre = { drive: 'OCR', gemini: 'Gemini', claude: 'Claude' }[ia] || ia;
+      errores.push(nombre + ': ' + e.message);
     }
   }
   if (!errores.length) throw new Error('No hay ninguna IA configurada. Agrega GEMINI_API_KEY o CLAUDE_API_KEY en las propiedades del script.');
-  throw new Error(errores[errores.length - 1]);
+  // Mostrar lo que pasó con cada lector, no solo el último
+  throw new Error(errores.join(' | '));
 }
 
 /**
@@ -725,6 +727,33 @@ function eanValido_(ean) {
 }
 
 /* ---------- Prueba rápida de la clave de Gemini ---------- */
+
+/**
+ * Ejecutar a mano para probar el OCR de Drive con una foto real:
+ * sube una foto de conformidad (JPG o PNG) a la carpeta de los XML y ejecuta esta función.
+ * Muestra el texto que devuelve Drive y las filas que se arman.
+ */
+function probarOcrDrive() {
+  const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
+  const it = DriveApp.getFolderById(idCarpeta).getFiles();
+  let foto = null;
+  while (it.hasNext()) {
+    const f = it.next();
+    if (/^image\//.test(f.getMimeType()) && (!foto || f.getLastUpdated() > foto.getLastUpdated())) foto = f;
+  }
+  if (!foto) { Logger.log('❌ No hay ninguna foto (JPG/PNG) en la carpeta de los XML. Sube una y vuelve a ejecutar.'); return; }
+  Logger.log('Foto: ' + foto.getName());
+  let texto;
+  try {
+    texto = ocrDrive_(Utilities.base64Encode(foto.getBlob().getBytes()), foto.getMimeType());
+  } catch (e) { Logger.log('❌ ' + e.message); return; }
+  Logger.log('--- Texto del OCR (inicio) ---\n' + texto.slice(0, 3000));
+  const datos = parsearOcrConformidad_(texto);
+  Logger.log('--- Resultado ---\nFilas: ' + datos.lineas.length + '   Cuadran: ' + Math.round(calidadOcr_(datos) * 100) +
+    ' %   Total Rcb: ' + datos.total_rcb);
+  datos.lineas.forEach(l => Logger.log(l.ean + '   Env ' + l.un_env + '   Rcb ' + l.un_rcb + '   Dif ' + l.dif + '   ' + l.descripcion));
+  Logger.log(calidadOcr_(datos) >= 0.8 && datos.lineas.length ? '✅ El OCR sirve para esta foto.' : '⚠ El OCR no armó bien esta hoja: mándale este registro a quien te ayuda a ajustarlo.');
+}
 
 /** Ejecutar a mano: confirma que Claude responde con su clave y modelo. */
 function probarClaude() {
