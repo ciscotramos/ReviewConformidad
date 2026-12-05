@@ -173,9 +173,17 @@
     <div class="pasos-lectura" id="pasosLectura"></div>
   </section>
 
+  <!-- Lectura de la IA plegada (cuando se validó sola): va antes del resultado -->
+  <section class="card oculto" id="barraIA" style="padding:10px 13px">
+    <button class="ver-detalle ia" id="btnVerIA" style="margin-top:0" onclick="alternarLecturaIA()"></button>
+    <div class="nota-ok" id="notaVerificada" style="margin-top:6px"></div>
+  </section>
+
   <!-- Paso 3 -->
   <section class="card oculto" id="secLeidos">
-    <div class="paso">Paso 3</div>
+    <div class="paso" style="display:flex;justify-content:space-between;align-items:center">Paso 3
+      <a href="#" id="lnkOcultarIA" class="oculto" style="color:var(--granate);font-weight:700;text-transform:none;font-size:13px;text-decoration:none"
+         onclick="alternarLecturaIA();return false">Ocultar ▴</a></div>
     <h2>Revisa lo que leyó la IA</h2>
     <div class="alerta oculto" id="avisoOcFoto"></div>
     <div id="avisoTotal" class="aviso" style="margin:8px 0"></div>
@@ -206,8 +214,7 @@
     </div>
     <button class="ver-detalle" id="btnDetalle" onclick="alternarDetalle()"></button>
     <div id="listaConformes" class="oculto"></div>
-    <button class="ver-detalle ia oculto" id="btnVerIA" onclick="abrirLecturaIA()"></button>
-    <div class="nota-ok oculto" id="notaVerificada"></div>
+
     <div class="fila-btn">
       <button class="sec" onclick="copiarReporte()">Copiar reporte</button>
       <button onclick="nuevaRevision()">Nueva revisión</button>
@@ -385,8 +392,8 @@
     const bLeer = ocupado(document.getElementById('btnLeer'), 'Leyendo…');
     const bFoto = document.getElementById('btnFoto'); bFoto.disabled = true;
     compactarPaso1(true);
-    ['secLeidos', 'secResultado'].forEach(id => document.getElementById(id).classList.add('oculto'));
-    est.textContent = '';
+    ['secLeidos', 'secResultado', 'barraIA'].forEach(id => document.getElementById(id).classList.add('oculto'));
+    est.textContent = ''; lecturaAbierta = false;
     try {
     leidos = [];
     const ocsFoto = [], errores = [];
@@ -452,13 +459,27 @@
   function sumaLeida() { return leidos.reduce((a, l) => a + (Number(l.cantidad) || 0), 0); }
   function cuadraTotal() { return totalHoja != null && Math.abs(sumaLeida() - totalHoja) < 0.001; }
 
-  /* Desde el resultado: abrir la lectura de la IA para revisarla o corregirla */
-  function abrirLecturaIA() {
-    verOtras = true;
-    document.getElementById('btnVerIA').classList.add('oculto');
-    pintarLeidos();
-    document.getElementById('secLeidos').scrollIntoView({ behavior: 'smooth' });
+  /* Barra "Ver / Ocultar lo que leyó la IA" (solo cuando la app validó sola) */
+  let lecturaAbierta = false;
+  function pintarBarraIA() {
+    const barra = document.getElementById('barraIA');
+    barra.classList.toggle('oculto', !autoValidado);
+    if (!autoValidado) { document.getElementById('lnkOcultarIA').classList.add('oculto'); return; }
+    const n = leidos.length;
+    document.getElementById('btnVerIA').innerHTML =
+      `<span>${lecturaAbierta ? 'Ocultar' : 'Ver'} lo que leyó la IA <span class="n">${n} ${n === 1 ? 'línea' : 'líneas'}</span></span><span>${lecturaAbierta ? '▴' : '▾'}</span>`;
+    document.getElementById('notaVerificada').textContent = `✔ Lectura verificada: cuadra con el Total de la hoja (${totalHoja}).`;
+    const sec = document.getElementById('secLeidos');
+    if (lecturaAbierta) { verOtras = true; pintarLeidos(); } else sec.classList.add('oculto');
+    document.getElementById('lnkOcultarIA').classList.toggle('oculto', !lecturaAbierta);
   }
+  function alternarLecturaIA() {
+    lecturaAbierta = !lecturaAbierta;
+    pintarBarraIA();
+    const barra = document.getElementById('barraIA');
+    window.scrollTo({ top: barra.getBoundingClientRect().top + window.scrollY - 80, behavior: 'smooth' });
+  }
+
 
   function pintarLeidos() {
     document.getElementById('secLeidos').classList.remove('oculto');
@@ -512,6 +533,8 @@
     detalleAbierto = false; autoValidado = false; verOtras = false;
     document.getElementById('listaConformes').classList.add('oculto');
     document.getElementById('pasosLectura').innerHTML = '';
+    lecturaAbierta = false;
+    document.getElementById('barraIA').classList.add('oculto');
     compactarPaso1(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     cargarOrdenes();   // vuelve a leer las órdenes (y XML nuevos del Drive)
@@ -569,14 +592,9 @@
     detalleAbierto = false;
     pintarConformes();
 
-    // Validación automática: la lectura queda plegada, con la nota de por qué no hubo que revisarla
-    const leidaOculta = document.getElementById('secLeidos').classList.contains('oculto');
-    const bIA = document.getElementById('btnVerIA');
-    bIA.classList.toggle('oculto', !leidaOculta);
-    bIA.innerHTML = `<span>Ver lo que leyó la IA <span class="n">${leidos.length} ${leidos.length === 1 ? 'línea' : 'líneas'}</span></span><span>▾</span>`;
-    const nota = document.getElementById('notaVerificada');
-    nota.classList.toggle('oculto', !autoValidado);
-    nota.textContent = `✔ Lectura verificada: cuadra con el Total de la hoja (${totalHoja}).`;
+    // Validación automática: la lectura de la IA queda plegada en una barra antes del resultado
+    lecturaAbierta = false;
+    pintarBarraIA();
     document.getElementById('secResultado').scrollIntoView({ behavior: 'smooth' });
   }
 
