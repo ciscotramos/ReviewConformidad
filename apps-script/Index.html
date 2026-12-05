@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<base target="_top">
+<meta charset="utf-8">
+<style>
+  :root { --azul:#0B3C78; --amarillo:#F5B800; --granate:#7A1F2B; --fondo:#F6F5F0;
+          --ok:#1E8E3E; --falta:#C62828; --sobra:#E37400; --gris:#6B6B6B; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+         background:var(--fondo); color:#1d1d1d; }
+  header { background:var(--azul); color:#fff; padding:14px 16px; position:sticky; top:0; z-index:5; }
+  header h1 { margin:0; font-size:18px; }
+  header small { color:var(--amarillo); font-weight:600; }
+  main { padding:16px; max-width:720px; margin:0 auto; }
+  .card { background:#fff; border-radius:14px; padding:16px; margin-bottom:14px;
+          box-shadow:0 1px 4px rgba(0,0,0,.08); }
+  .paso { font-size:12px; font-weight:700; color:var(--granate); text-transform:uppercase; }
+  h2 { margin:4px 0 12px; font-size:17px; }
+  select, input[type=number], input[type=text] { width:100%; padding:11px; font-size:16px;
+         border:1px solid #ccc; border-radius:10px; background:#fff; }
+  button { width:100%; padding:13px; font-size:16px; font-weight:700; border:0;
+           border-radius:10px; background:var(--azul); color:#fff; cursor:pointer; }
+  button.sec { background:#fff; color:var(--azul); border:2px solid var(--azul); }
+  button:disabled { opacity:.5; }
+  .fila-btn { display:flex; gap:10px; margin-top:10px; }
+  .fotos { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+  .fotos img { width:72px; height:96px; object-fit:cover; border-radius:8px; border:2px solid #ddd; }
+  .estado { font-size:14px; color:var(--gris); margin-top:8px; min-height:18px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  td, th { padding:7px 4px; border-bottom:1px solid #eee; text-align:left; vertical-align:middle; }
+  th { font-size:12px; color:var(--gris); }
+  td input { padding:6px; font-size:15px; }
+  .ean-mal input { border-color:var(--falta); background:#FDECEC; }
+  .x { background:none; color:var(--falta); width:auto; padding:4px 8px; font-size:18px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+  .chip { padding:6px 10px; border-radius:20px; font-size:13px; font-weight:700; color:#fff; }
+  .OK{background:var(--ok)} .FALTA{background:var(--falta)} .SOBRA{background:var(--sobra)}
+  .NO_INGRESADO{background:var(--granate)} .NO_FACTURADO{background:var(--gris)}
+  .item { border-left:5px solid; padding:8px 10px; margin-bottom:8px; background:#fafafa; border-radius:6px; }
+  .item b { display:block; }
+  .item span { font-size:13px; color:var(--gris); }
+  .veredicto { font-size:18px; font-weight:800; padding:12px; border-radius:10px; text-align:center;
+               margin-bottom:12px; color:#fff; }
+  .oculto { display:none !important; }
+  #pantallaPin { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+                 background:var(--fondo); padding:20px; }
+  .pin-caja { background:#fff; border-radius:16px; padding:26px 22px; width:100%; max-width:340px;
+              box-shadow:0 2px 10px rgba(0,0,0,.1); text-align:center; }
+  .pin-titulo { font-size:20px; font-weight:800; color:var(--azul); margin-bottom:6px; }
+  #inpPin { width:100%; padding:14px; font-size:24px; letter-spacing:10px; text-align:center;
+            border:2px solid #ccc; border-radius:12px; }
+  .alerta { margin-top:10px; padding:10px 12px; border-radius:10px; background:#FFF4E5;
+            border:2px solid var(--sobra); font-size:14px; }
+  .cuadre.ok { margin-top:10px; padding:10px 12px; border-radius:10px; background:#E8F5E9;
+               border:2px solid var(--ok); font-size:14px; font-weight:600; color:#1B5E20; }
+  .alerta b { display:block; color:#8A4B00; margin-bottom:4px; }
+  .alerta span { display:block; margin-top:3px; }
+  .aviso { font-size:13px; color:var(--gris); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Review Conformidad</h1>
+  <small>RUTA SUR S.A.C. · Tacna</small>
+</header>
+
+<!-- Pantalla de PIN -->
+<div id="pantallaPin" class="oculto">
+  <div class="pin-caja">
+    <div class="pin-titulo">Review Conformidad</div>
+    <div class="aviso" style="margin-bottom:14px">Ingresa tu PIN de acceso</div>
+    <input id="inpPin" type="password" inputmode="numeric" maxlength="8" autocomplete="off"
+           placeholder="••••" onkeydown="if(event.key==='Enter')entrarPin()">
+    <button style="margin-top:12px" onclick="entrarPin()">Entrar</button>
+    <div class="estado" id="estadoPin" style="text-align:center"></div>
+  </div>
+</div>
+
+<main id="app" class="oculto">
+  <!-- Paso 1 -->
+  <section class="card">
+    <div class="paso">Paso 1</div>
+    <h2>Orden de compra</h2>
+    <input type="date" id="fecha" style="width:100%;padding:11px;font-size:16px;border:1px solid #ccc;border-radius:10px;margin-bottom:10px">
+    <select id="doc"><option value="">Cargando órdenes…</option></select>
+    <div class="aviso" id="infoOc" style="margin-top:8px"></div>
+    <div class="alerta oculto" id="avisoSinReg"></div>
+  </section>
+
+  <!-- Paso 2 -->
+  <section class="card">
+    <div class="paso">Paso 2</div>
+    <h2>Fotos de la conformidad</h2>
+    <p class="aviso">Foto plana, con buena luz y sin sombras. Si la hoja es larga, toma varias
+      fotos sin repetir líneas.</p>
+    <input id="camara" type="file" accept="image/*" capture="environment" multiple class="oculto">
+    <div class="fotos" id="miniaturas"></div>
+    <div class="fila-btn">
+      <button class="sec" id="btnFoto" disabled onclick="document.getElementById('camara').click()">📷 Agregar foto</button>
+      <button id="btnLeer" onclick="leerTodo()" disabled>Leer con IA</button>
+    </div>
+    <div class="estado" id="estadoLectura"></div>
+  </section>
+
+  <!-- Paso 3 -->
+  <section class="card oculto" id="secLeidos">
+    <div class="paso">Paso 3</div>
+    <h2>Revisa lo que leyó la IA</h2>
+    <div class="alerta oculto" id="avisoOcFoto"></div>
+    <div id="avisoTotal" class="aviso" style="margin:8px 0"></div>
+    <p class="aviso">Se compara la columna <b>Un Rcb</b> (lo que Plaza Vea recibió). Lo marcado en rojo
+      puede estar mal leído o repetido: corrígelo mirando la hoja antes de validar.</p>
+    <table>
+      <thead><tr><th>Código de barras</th><th style="width:80px">Un Rcb</th><th></th></tr></thead>
+      <tbody id="tablaLeidos"></tbody>
+    </table>
+    <div class="fila-btn">
+      <button class="sec" onclick="agregarLinea()">+ Línea</button>
+      <button onclick="compararDoc()">Validar</button>
+    </div>
+  </section>
+
+  <!-- Paso 4 -->
+  <section class="card oculto" id="secResultado">
+    <div class="paso">Resultado</div>
+    <div id="veredicto" class="veredicto"></div>
+    <div class="chips" id="chips"></div>
+    <div id="detalle"></div>
+    <div class="fila-btn">
+      <button class="sec" onclick="copiarReporte()">Copiar reporte</button>
+      <button onclick="location.reload()">Nueva revisión</button>
+    </div>
+  </section>
+</main>
+
+<script>
+  const fotos = [];        // {b64, mime, url}
+  let leidos = [];         // {ean, cantidad, eanValido, descripcion, foto}
+  let ultimo = null;
+  let totalHoja = null;   // "Total:" Un Rcb impreso en la última página
+
+  const ETQ = { OK:'Conforme', FALTA:'Falta cantidad', SOBRA:'Ingresó de más',
+                NO_INGRESADO:'No ingresado', NO_FACTURADO:'En la conformidad pero no en las guías' };
+
+  let ordenes = [];
+  const inpFecha = document.getElementById('fecha');
+  const selOc = document.getElementById('doc');
+  inpFecha.value = new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10); // hora de Lima
+  inpFecha.addEventListener('change', cargarOrdenes);
+  selOc.addEventListener('change', elegirOc);
+
+  /* ---- PIN: se pide una vez y el celular lo recuerda ---- */
+  let PIN = '';
+  try { PIN = localStorage.getItem('rc_pin') || ''; } catch (e) { PIN = ''; }
+  google.script.run.withSuccessHandler(req => {
+    if (!req) return iniciarApp();
+    if (PIN) {
+      google.script.run.withSuccessHandler(iniciarApp)
+        .withFailureHandler(() => pedirPin('')).verificarPin(PIN);
+    } else pedirPin('');
+  }).withFailureHandler(err).requierePin();
+
+  function pedirPin(msg) {
+    document.getElementById('app').classList.add('oculto');
+    document.getElementById('pantallaPin').classList.remove('oculto');
+    document.getElementById('estadoPin').textContent = msg;
+    setTimeout(() => document.getElementById('inpPin').focus(), 50);
+  }
+  function entrarPin() {
+    const v = document.getElementById('inpPin').value.trim();
+    if (!v) return;
+    document.getElementById('estadoPin').textContent = 'Verificando…';
+    google.script.run.withSuccessHandler(() => {
+      PIN = v;
+      try { localStorage.setItem('rc_pin', v); } catch (e) {}
+      iniciarApp();
+    }).withFailureHandler(e => {
+      document.getElementById('inpPin').value = '';
+      pedirPin(/BLOQUEADO/.test(e.message) ? 'Demasiados intentos. Espera 15 minutos.' : 'PIN incorrecto.');
+    }).verificarPin(v);
+  }
+  function iniciarApp() {
+    document.getElementById('pantallaPin').classList.add('oculto');
+    document.getElementById('app').classList.remove('oculto');
+    cargarOrdenes();
+  }
+
+  function cargarOrdenes() {
+    selOc.innerHTML = '<option value="">Buscando guías nuevas y cargando órdenes…</option>';
+    elegirOc();
+    google.script.run.withSuccessHandler(lista => {
+      ordenes = lista;
+      selOc.innerHTML = lista.length
+        ? '<option value="">Elige la orden de compra…</option>' + lista.map(o =>
+            `<option value="${esc(o.oc)}">OC ${esc(o.oc)} · ${o.guias.length} guía(s)</option>`).join('')
+        : '<option value="">No hay órdenes cargadas para esta fecha</option>';
+    }).withFailureHandler(err).listarOrdenes(inpFecha.value, PIN);
+  }
+
+  function elegirOc() {
+    const o = ordenes.find(x => x.oc === selOc.value);
+    document.getElementById('infoOc').textContent = o
+      ? `Guías: ${o.guias.join(', ') || '—'} · Facturas: ${o.facturas.join(', ') || '—'} · ${o.lineas} líneas`
+      : '';
+    document.getElementById('btnFoto').disabled = !o;
+    const av = document.getElementById('avisoSinReg');
+    if (o && o.sinRegistro.length) {
+      av.innerHTML = `<b>⚠ ${o.sinRegistro.length} producto(s) entregado(s) que NO están registrados en Productos</b>
+        <span>La app no podrá comparar estos productos contra la conformidad. Revísalos a mano o pide que los registren:</span>` +
+        o.sinRegistro.map(s => `<span>• Cód. ${esc(s.cod)} — ${esc(s.desc)} — ${s.cantidad} ${esc(s.unidad)} (guía ${esc(s.guia)})</span>`).join('');
+      av.classList.remove('oculto');
+    } else { av.classList.add('oculto'); av.innerHTML = ''; }
+    if (!o) { fotos.length = 0; leidos = []; pintarMiniaturas();
+      document.getElementById('secLeidos').classList.add('oculto');
+      document.getElementById('secResultado').classList.add('oculto'); }
+  }
+
+  document.getElementById('camara').addEventListener('change', async e => {
+    for (const f of e.target.files) fotos.push(await comprimir(f));
+    e.target.value = '';
+    pintarMiniaturas();
+  });
+
+  function comprimir(archivo) {
+    return new Promise(res => {
+      const img = new Image();
+      img.onload = () => {
+        const max = 1800, k = Math.min(1, max / Math.max(img.width, img.height));
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        const url = c.toDataURL('image/jpeg', 0.85);
+        res({ url, b64: url.split(',')[1], mime: 'image/jpeg' });
+      };
+      img.src = URL.createObjectURL(archivo);
+    });
+  }
+
+  function pintarMiniaturas() {
+    document.getElementById('miniaturas').innerHTML =
+      fotos.map((f, i) => `<img src="${f.url}" title="Foto ${i + 1}">`).join('');
+    document.getElementById('btnLeer').disabled = fotos.length === 0;
+  }
+
+  async function leerTodo() {
+    const est = document.getElementById('estadoLectura');
+    document.getElementById('btnLeer').disabled = true;
+    leidos = [];
+    const ocsFoto = [], errores = [];
+    totalHoja = null;
+    for (let i = 0; i < fotos.length; i++) {
+      est.textContent = `Leyendo foto ${i + 1} de ${fotos.length}… (puede tardar unos segundos)`;
+      try {
+        const r = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
+        r.ocs.forEach(o => { if (!ocsFoto.includes(o)) ocsFoto.push(o); });
+        if (r.totalRcb != null) totalHoja = r.totalRcb;
+        r.lineas.forEach(l => leidos.push(Object.assign(l, { foto: i + 1 })));
+        if (!r.lineas.length) errores.push(`Foto ${i + 1}: no se encontraron productos.`);
+      } catch (e) { if (/PIN_/.test(e.message)) return err(e); errores.push(`Foto ${i + 1}: ${e.message}`); }
+    }
+    // ¿La conformidad corresponde a la OC elegida?
+    const ajenas = ocsFoto.filter(o => o !== selOc.value);
+    const avOc = document.getElementById('avisoOcFoto');
+    if (ajenas.length) {
+      avOc.innerHTML = `<b>⚠ La conformidad no coincide con la orden elegida</b>
+        <span>Elegiste la OC ${esc(selOc.value)}, pero la hoja fotografiada dice OC ${ajenas.map(esc).join(', ')}.
+        Revisa que sea la hoja correcta antes de validar.</span>`;
+      avOc.classList.remove('oculto');
+    } else avOc.classList.add('oculto');
+    est.innerHTML = `Se leyeron ${leidos.length} líneas.` + (errores.length ? '<br>⚠ ' + errores.map(esc).join('<br>⚠ ') : '');
+    document.getElementById('btnLeer').disabled = false;
+    pintarLeidos();
+  }
+
+  function pintarLeidos() {
+    document.getElementById('secLeidos').classList.remove('oculto');
+    // Un mismo código en dos líneas suele ser una página fotografiada dos veces.
+    const cuenta = {};
+    leidos.forEach(l => { const k = String(l.ean || ''); cuenta[k] = (cuenta[k] || 0) + 1; });
+    // Cuadre contra la fila "Total:" de la hoja.
+    const avT = document.getElementById('avisoTotal');
+    const suma = leidos.reduce((a, l) => a + (Number(l.cantidad) || 0), 0);
+    if (totalHoja != null) {
+      const ok = Math.abs(suma - totalHoja) < 0.001;
+      avT.className = ok ? 'cuadre ok' : 'alerta';
+      avT.innerHTML = ok
+        ? `✔ Cuadra con el total de la hoja: ${suma} unidades recibidas.`
+        : `<b>⚠ No cuadra con el total de la hoja</b><span>La hoja dice Total Un Rcb = ${totalHoja}, pero las líneas leídas suman ${suma}.
+           Puede faltar una página o una línea, o hay una cantidad mal leída.</span>`;
+    } else {
+      avT.className = 'aviso';
+      avT.textContent = `Suma leída: ${suma} unidades recibidas. (No se vio la fila "Total:"; asegúrate de fotografiar la última página.)`;
+    }
+    document.getElementById('tablaLeidos').innerHTML = leidos.map((l, i) => `
+      <tr class="${eanOk(l.ean) && cuenta[String(l.ean || '')] < 2 ? '' : 'ean-mal'}">
+        <td><input type="text" inputmode="numeric" value="${l.ean || ''}"
+              onchange="leidos[${i}].ean=this.value; pintarLeidos()">
+            <div class="aviso">${esc(l.descripcion || l.descripcionFoto || '')}${l.foto ? ' · foto ' + l.foto : ''}${l.enviado != null ? ' · Pedido ' + l.enviado : ''}${cuenta[String(l.ean || '')] > 1 ? ' · <b style="color:var(--falta)">REPETIDO</b>' : ''}</div></td>
+        <td class="${l.cantidad == null || l.dudosa ? 'ean-mal' : ''}"><input type="number" inputmode="numeric"
+              value="${l.cantidad ?? ''}" onchange="leidos[${i}].cantidad=Number(this.value); pintarLeidos()"></td>
+        <td><button class="x" onclick="leidos.splice(${i},1); pintarLeidos()">✕</button></td>
+      </tr>`).join('');
+  }
+
+  function agregarLinea() { leidos.push({ ean: '', cantidad: null }); pintarLeidos(); }
+
+  async function compararDoc() {
+    const oc = selOc.value;
+    if (!oc) return alert('Primero elige la orden de compra.');
+    const malos = leidos.filter(l => !eanOk(l.ean) || l.cantidad == null).length;
+    if (malos && !confirm(`Hay ${malos} línea(s) con código o cantidad dudosa. ¿Validar igual?`)) return;
+    try {
+      ultimo = await llamar('comparar', oc, inpFecha.value,
+        leidos.map(l => ({ ean: l.ean, cantidad: l.cantidad, enviado: l.enviado ?? null,
+          descripcion: l.descripcionFoto || l.descripcion || '' })), PIN);
+      ultimo.doc = `OC ${oc} (guías ${ultimo.guias.join(', ')})`;
+      pintarResultado();
+    } catch (e) { err(e); }
+  }
+
+  function pintarResultado() {
+    const r = ultimo;
+    document.getElementById('secResultado').classList.remove('oculto');
+    const ver = document.getElementById('veredicto');
+    ver.textContent = r.conforme ? '✔ TODO CONFORME' : '⚠ HAY OBSERVACIONES';
+    ver.style.background = r.conforme ? 'var(--ok)' : 'var(--falta)';
+    document.getElementById('chips').innerHTML = Object.entries(r.resumen)
+      .filter(([, n]) => n).map(([k, n]) => `<span class="chip ${k}">${ETQ[k]}: ${n}</span>`).join('');
+    let html = r.filas.filter(f => f.estado !== 'OK').map(f => `
+      <div class="item" style="border-color:${color(f.estado)}">
+        <b>${esc(f.desc)}</b>
+        <span>${ETQ[f.estado]} · Guías: ${f.esperado} · Recibido PV: ${f.leido}${f.enviadoPV != null && f.enviadoPV !== f.leido ? ' (pedido tienda ' + f.enviadoPV + ')' : ''}
+          · Dif.: ${f.diferencia > 0 ? '+' : ''}${f.diferencia}<br>EAN ${f.ean}${f.cod ? ' · Cód. ' + f.cod : ''}</span>
+      </div>`).join('');
+    if (r.sinEan.length) html = `<div class="alerta"><b>⚠ Entregado pero NO registrado en Productos (${r.sinEan.length})</b>
+      <span>Estos productos salieron en la guía, pero no tienen código de barras registrado y no se pudieron comparar. Verifícalos a mano en la conformidad:</span>` +
+      r.sinEan.map(s => `<span>• Cód. ${esc(s.cod)} — ${esc(s.desc)} — entregado: ${s.cantidad} ${esc(s.unidad)} (guía ${esc(s.guia)})</span>`).join('') +
+      `</div>` + html;
+    document.getElementById('detalle').innerHTML = html;
+    document.getElementById('secResultado').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  function copiarReporte() {
+    const r = ultimo;
+    let t = `*Conformidad Plaza Vea* — ${r.doc}\n${r.conforme ? 'TODO CONFORME' : 'CON OBSERVACIONES'}\n`;
+    r.filas.filter(f => f.estado !== 'OK').forEach(f =>
+      t += `\n• ${f.desc}: ${ETQ[f.estado]} (doc ${f.esperado} / conf ${f.leido})`);
+    r.sinEan.forEach(s => t += `\n• ${s.desc} (cód. ${s.cod}): ENTREGADO ${s.cantidad} ${s.unidad}, NO REGISTRADO, revisar a mano`);
+    navigator.clipboard.writeText(t).then(() => alert('Reporte copiado.'));
+  }
+
+  function llamar(fn, ...args) {
+    return new Promise((ok, mal) =>
+      google.script.run.withSuccessHandler(ok).withFailureHandler(mal)[fn](...args));
+  }
+  function eanOk(e) {
+    e = String(e || '').replace(/\D/g, '');
+    if (![8, 12, 13].includes(e.length)) return false;
+    const d = e.split('').map(Number), c = d.pop();
+    const s = d.reverse().reduce((a, n, i) => a + n * (i % 2 ? 1 : 3), 0);
+    return (10 - s % 10) % 10 === c;
+  }
+  function color(e) { return { FALTA:'var(--falta)', SOBRA:'var(--sobra)',
+    NO_INGRESADO:'var(--granate)', NO_FACTURADO:'var(--gris)' }[e] || 'var(--ok)'; }
+  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  function err(e) {
+    const m = (e && e.message) || String(e);
+    if (/PIN_INVALIDO|PIN_BLOQUEADO/.test(m)) {
+      try { localStorage.removeItem('rc_pin'); } catch (x) {}
+      PIN = ''; return pedirPin(/BLOQUEADO/.test(m) ? 'Demasiados intentos. Espera 15 minutos.' : 'Ingresa tu PIN otra vez.');
+    }
+    alert(m);
+  }
+</script>
+</body>
+</html>

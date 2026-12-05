@@ -1,0 +1,491 @@
+/**
+ * Review Conformidad — Ruta Sur S.A.C. (v0.4)
+ * Lee la foto de la conformidad de Plaza Vea con IA (Gemini), la cruza con
+ * las guías de la orden de compra y marca faltantes, sobrantes y no ingresados.
+ *
+ * Hojas (se crean con setup()):
+ *  - Productos     : COD_INTERNO | EAN | DESCRIPCION | FACTOR (unidades por paquete)
+ *  - Documentos    : líneas de las guías, leídas solas de los XML del Drive
+ *  - Revisiones    : registro de cada revisión hecha
+ *  - XML_Procesados: control de qué XML del Drive ya se leyeron
+ *
+ * Propiedades del script (Configuración del proyecto > Propiedades):
+ *  - GEMINI_API_KEY (obligatoria, se saca en aistudio.google.com)
+ *  - XML_FOLDER_ID  (opcional, ya viene puesta la carpeta XML de Francisco)
+ *  - GEMINI_MODEL   (opcional, por defecto gemini-2.5-flash)
+ *  - APP_PIN        (recomendado, PIN de acceso del transportista; vacío = sin PIN)
+ *  - SHEET_ID       (opcional, si el script no está dentro del Sheet)
+ */
+
+// Carpeta "XML" de Drive con las guías de Plaza Vea (se puede cambiar con la propiedad XML_FOLDER_ID).
+const XML_FOLDER_ID_DEFECTO = '1jAzVKDg5lVxI_wKV7pvNGoidx98k0GvZ';
+
+const HOJAS = {
+  PRODUCTOS: 'Productos',
+  DOCUMENTOS: 'Documentos',
+  REVISIONES: 'Revisiones',
+  PROCESADOS: 'XML_Procesados'
+};
+
+function doGet() {
+  return HtmlService.createTemplateFromFile('Index').evaluate()
+    .setTitle('Review Conformidad')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=1')
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/* ---------- PIN de acceso ---------- */
+
+/**
+ * Valida el PIN que manda la app. Tras 5 intentos fallidos se bloquea 15 minutos.
+ * Si la propiedad APP_PIN está vacía, la app queda abierta.
+ */
+function validarPin_(pin) {
+  const esperado = PropertiesService.getScriptProperties().getProperty('APP_PIN');
+  if (!esperado) return;
+  const cache = CacheService.getScriptCache();
+  const fallos = Number(cache.get('pin_fallos') || 0);
+  if (fallos >= 5) throw new Error('PIN_BLOQUEADO');
+  if (String(pin || '') !== String(esperado)) {
+    cache.put('pin_fallos', String(fallos + 1), 900);
+    throw new Error('PIN_INVALIDO');
+  }
+}
+
+/** La app lo llama al ingresar el PIN. */
+function verificarPin(pin) {
+  validarPin_(pin);
+  CacheService.getScriptCache().remove('pin_fallos');
+  return true;
+}
+
+/** Indica a la app si debe pedir PIN. */
+function requierePin() {
+  return !!PropertiesService.getScriptProperties().getProperty('APP_PIN');
+}
+
+/* ---------- Preparación ---------- */
+
+function setup() {
+  const ss = ss_();
+  crearHoja_(ss, HOJAS.PRODUCTOS, ['COD_INTERNO', 'EAN', 'DESCRIPCION', 'FACTOR']);
+  crearHoja_(ss, HOJAS.DOCUMENTOS, ['FECHA', 'ORDEN_COMPRA', 'GUIA', 'FACTURA',
+    'COD_INTERNO', 'DESCRIPCION', 'CANTIDAD', 'UNIDAD', 'TRANSPORTE']);
+  crearHoja_(ss, HOJAS.REVISIONES, ['FECHA_REVISION', 'ORDEN_COMPRA', 'GUIAS', 'ESTADO',
+    'OK', 'FALTA', 'SOBRA', 'NO_INGRESADO', 'NO_FACTURADO', 'DETALLE_JSON']);
+  crearHoja_(ss, HOJAS.PROCESADOS, ['FILE_ID', 'ARCHIVO', 'MODIFICADO', 'GUIA',
+    'ORDEN_COMPRA', 'FECHA_REPARTO', 'ESTADO']);
+  Logger.log('Hojas listas en: ' + ss.getUrl());
+}
+
+/**
+ * Ejecutar UNA vez a mano: lee la carpeta cada 30 minutos, así cuando el
+ * conductor abre la app las guías ya están cargadas.
+ */
+function instalarLecturaAutomatica() {
+  ScriptApp.getProjectTriggers()
+    .filter(t => t.getHandlerFunction() === 'sincronizarXmlDrive')
+    .forEach(t => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('sincronizarXmlDrive').timeBased().everyMinutes(30).create();
+  return sincronizarXmlDrive();
+}
+
+function crearHoja_(ss, nombre, cabecera) {
+  let sh = ss.getSheetByName(nombre);
+  if (!sh) sh = ss.insertSheet(nombre);
+  // Siempre reescribe la cabecera: las columnas nuevas se agregan al final.
+  sh.getRange(1, 1, 1, cabecera.length).setValues([cabecera]).setFontWeight('bold');
+  sh.setFrozenRows(1);
+}
+
+/* ---------- Carga de guías desde la carpeta XML del Drive ---------- */
+
+/**
+ * Lee los XML nuevos o modificados de la carpeta de Drive y los guarda en
+ * Documentos. Los ya leídos se saltan (control en XML_Procesados). La fecha
+ * con la que se agrupa es la de inicio de traslado = día de reparto.
+ */
+function sincronizarXmlDrive() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return { nuevas: 0, errores: [], ocupado: true };
+  try {
+    const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
+    if (!idCarpeta) throw new Error('Falta configurar XML_FOLDER_ID en las propiedades del script.');
+    const ss = ss_();
+    if (!ss.getSheetByName(HOJAS.PROCESADOS)) setup();
+    const shP = ss.getSheetByName(HOJAS.PROCESADOS);
+
+    const vistos = {};
+    filas_(HOJAS.PROCESADOS).forEach(r => vistos[String(r.FILE_ID)] = String(r.MODIFICADO));
+
+    const guias = [], registro = [], errores = [];
+    const it = DriveApp.getFolderById(idCarpeta).getFiles();
+    while (it.hasNext()) {
+      const f = it.next();
+      if (!/\.xml$/i.test(f.getName())) continue;
+      const mod = String(f.getLastUpdated().getTime());
+      if (vistos[f.getId()] === mod) continue;
+      try {
+        const g = parsearGuiaXml_(f.getBlob().getDataAsString('UTF-8'));
+        guias.push(g);
+        registro.push([f.getId(), f.getName(), mod, g.guia, g.oc, g.fecha, 'OK']);
+      } catch (e) {
+        errores.push(f.getName() + ': ' + e.message);
+        registro.push([f.getId(), f.getName(), mod, '', '', '', 'ERROR: ' + e.message]);
+      }
+    }
+    if (guias.length) guardarGuias_(guias);
+    if (registro.length) {
+      // Quita registros viejos de archivos que se volvieron a leer.
+      const ids = registro.map(r => r[0]);
+      if (shP.getLastRow() > 1) {
+        const v = shP.getRange(2, 1, shP.getLastRow() - 1, 1).getValues();
+        for (let i = v.length - 1; i >= 0; i--) if (ids.indexOf(String(v[i][0])) >= 0) shP.deleteRow(i + 2);
+      }
+      shP.getRange(shP.getLastRow() + 1, 1, registro.length, registro[0].length).setValues(registro);
+    }
+    return { nuevas: guias.length, errores };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+/** Guarda las guías en Documentos; si una guía ya estaba, la reemplaza. */
+function guardarGuias_(guias) {
+  const sh = ss_().getSheetByName(HOJAS.DOCUMENTOS);
+  const ids = guias.map(g => g.guia);
+  // Borra líneas anteriores de esas mismas guías (de abajo hacia arriba).
+  if (sh.getLastRow() > 1) {
+    const cab = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    const col = cab.indexOf('GUIA') + 1;
+    const vals = sh.getRange(2, col, sh.getLastRow() - 1, 1).getValues();
+    for (let i = vals.length - 1; i >= 0; i--) {
+      if (ids.indexOf(String(vals[i][0]).trim()) >= 0) sh.deleteRow(i + 2);
+    }
+  }
+
+  const filas = [];
+  guias.forEach(g => g.lineas.forEach(l => filas.push([
+    g.fecha, g.oc, g.guia, g.factura, "'" + l.cod, l.desc, l.cantidad, l.unidad, g.transporte
+  ])));
+  sh.getRange(sh.getLastRow() + 1, 1, filas.length, filas[0].length).setValues(filas);
+  sh.getRange(2, 1, sh.getLastRow() - 1, 1).setNumberFormat('yyyy-mm-dd');
+}
+
+function parsearGuiaXml_(xml) {
+  const txt = s => (s || '').replace(/<!\[CDATA\[|\]\]>/g, '').trim();
+  const tag = (src, nombre) => {
+    const m = src.match(new RegExp('<' + nombre + '\\b[^>]*>([\\s\\S]*?)</' + nombre + '>'));
+    return m ? txt(m[1]) : '';
+  };
+  if (!/<DespatchAdvice\b/.test(xml)) throw new Error('no es una guía de remisión (DespatchAdvice).');
+
+  // Cabecera: lo que va antes de la primera línea de detalle.
+  const cab = xml.split('<cac:DespatchLine>')[0].replace(/<ext:UBLExtensions>[\s\S]*?<\/ext:UBLExtensions>/, '');
+  const guia = tag(cab, 'cbc:ID');
+  const nota = tag(cab, 'cbc:Note');
+  const oc = (nota.match(/ORDEN\s+DE\s+COMPRA\s*:?\s*([\w-]+)/i) || [])[1] || '';
+  const factura = (nota.match(/FACTURA\s*:?\s*([\w-]+)/i) || [])[1] || '';
+  // Día de entrega = fecha de inicio de traslado; si no hay, fecha de emisión.
+  const fecha = tag(cab, 'cbc:StartDate') || tag(cab, 'cbc:IssueDate');
+  const transporte = (xml.match(/name="NroTransporte"><!\[CDATA\[([^\]]*)\]\]>/) || [])[1] || '';
+  if (!oc) throw new Error('la guía ' + guia + ' no trae número de orden de compra en la nota.');
+
+  const lineas = [];
+  const re = /<cac:DespatchLine>([\s\S]*?)<\/cac:DespatchLine>/g;
+  let m;
+  while ((m = re.exec(xml))) {
+    const b = m[1];
+    const q = b.match(/<cbc:DeliveredQuantity\b[^>]*unitCode="([^"]*)"[^>]*>([^<]*)</);
+    const cod = tag(tag(b, 'cac:SellersItemIdentification'), 'cbc:ID');
+    lineas.push({
+      cod,
+      desc: tag(b, 'cbc:Description').split('@#@')[0].trim(),
+      cantidad: q ? Number(q[2]) : 0,
+      unidad: q ? q[1] : ''
+    });
+  }
+  if (!lineas.length) throw new Error('la guía ' + guia + ' no tiene productos.');
+  return { guia, oc, factura, fecha, transporte, lineas };
+}
+
+/** Código interno sin ceros a la izquierda: "0044" y 44 son el mismo producto. */
+function normCod_(v) {
+  return String(v == null ? '' : v).trim().replace(/^0+(?=\d)/, '');
+}
+
+function ss_() {
+  const props = PropertiesService.getScriptProperties();
+  const id = props.getProperty('SHEET_ID');
+  if (id) return SpreadsheetApp.openById(id);
+  const activo = SpreadsheetApp.getActive();
+  if (activo) return activo;
+  // Proyecto independiente (no creado desde un Sheet): crea su propia hoja una vez.
+  const nuevo = SpreadsheetApp.create('Review Conformidad - Datos');
+  props.setProperty('SHEET_ID', nuevo.getId());
+  Logger.log('Hoja creada: ' + nuevo.getUrl());
+  return nuevo;
+}
+
+function filas_(nombre) {
+  const sh = ss_().getSheetByName(nombre);
+  if (!sh || sh.getLastRow() < 2) return [];
+  const datos = sh.getDataRange().getValues();
+  const cab = datos.shift().map(c => String(c).trim().toUpperCase());
+  return datos.map(f => {
+    const o = {};
+    cab.forEach((c, i) => o[c] = f[i]);
+    return o;
+  });
+}
+
+/* ---------- Órdenes de compra (agrupan guías y facturas) ---------- */
+
+/** Lista las órdenes de compra de una fecha (por defecto hoy). */
+function listarOrdenes(fecha, pin) {
+  validarPin_(pin);
+  // Lee XML nuevos del Drive antes de listar (rápido si no hay nada nuevo).
+  try { sincronizarXmlDrive(); }
+  catch (e) { if (/XML_FOLDER_ID/.test(e.message)) throw e; }
+  const dia = fecha || Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd');
+  const ocs = {};
+  const { porCod } = mapaProductos_();
+  filas_(HOJAS.DOCUMENTOS).forEach(r => {
+    const oc = String(r.ORDEN_COMPRA).trim();
+    if (!oc || fechaTxt_(r.FECHA) !== dia) return;
+    if (!ocs[oc]) ocs[oc] = { oc, fecha: dia, guias: [], facturas: [], lineas: 0, sinRegistro: [] };
+    const cod = normCod_(r.COD_INTERNO), p = porCod[cod];
+    if (!p || !p.ean) ocs[oc].sinRegistro.push({ cod, desc: String(r.DESCRIPCION || '').trim(),
+      cantidad: Number(r.CANTIDAD) || 0, unidad: String(r.UNIDAD || ''), guia: String(r.GUIA || '') });
+    const g = String(r.GUIA || '').trim(), f = String(r.FACTURA || '').trim();
+    if (g && ocs[oc].guias.indexOf(g) < 0) ocs[oc].guias.push(g);
+    if (f && ocs[oc].facturas.indexOf(f) < 0) ocs[oc].facturas.push(f);
+    ocs[oc].lineas++;
+  });
+  return Object.values(ocs).sort((a, b) => a.oc.localeCompare(b.oc));
+}
+
+function fechaTxt_(f) {
+  if (f instanceof Date) return Utilities.formatDate(f, 'America/Lima', 'yyyy-MM-dd');
+  return String(f || '');
+}
+
+function mapaProductos_() {
+  const porCod = {}, porEan = {};
+  filas_(HOJAS.PRODUCTOS).forEach(r => {
+    const cod = normCod_(r.COD_INTERNO);
+    const ean = limpiarEan_(r.EAN);
+    const p = {
+      cod, ean,
+      desc: String(r.DESCRIPCION || '').trim(),
+      factor: Number(r.FACTOR) || 1
+    };
+    if (cod) porCod[cod] = p;
+    if (ean) porEan[ean] = p;
+  });
+  return { porCod, porEan };
+}
+
+/* ---------- Lectura de la foto con IA ---------- */
+
+function leerFoto(base64, mime, pin) {
+  validarPin_(pin);
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('GEMINI_API_KEY');
+  if (!key) throw new Error('Falta configurar GEMINI_API_KEY en las propiedades del script.');
+  const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+
+  const prompt =
+    'Esta es la foto de una página de la constancia de recepción (conformidad) de SPSA / ' +
+    'Plaza Vea en Perú. Es una tabla con columnas: Nro OC, Nro ASN, Nro Docto, Cod Barra, ' +
+    'Descrip Artic, Un Env (pedido de tienda), Un Rcb (unidades recibidas), Rep Dif rcb, LPNs Rcb, Verificada Usuario.\n' +
+    'Extrae TODAS las filas de productos de la tabla, de arriba abajo, sin saltar ninguna. ' +
+    'Por cada fila devuelve:\n' +
+    '- "oc": el Nro OC (solo dígitos)\n' +
+    '- "ean": el Cod Barra exacto (solo dígitos, normalmente 13)\n' +
+    '- "descripcion": Descrip Artic tal como aparece\n' +
+    '- "un_env": número de la columna Un Env\n' +
+    '- "un_rcb": número de la columna Un Rcb (unidades recibidas)\n' +
+    '- "dif": número de la columna Rep Dif rcb (puede ser negativo)\n' +
+    'No confundas Un Env con Un Rcb: son columnas distintas y pueden tener valores distintos ' +
+    '(por ejemplo Un Env 21.00 y Un Rcb 0.00). Ignora encabezados, Observaciones, firmas y pie de página. ' +
+    'Si un dígito del código de barras no se lee con claridad, pon "?" en su lugar; no lo adivines. ' +
+    'Si un número no se lee, pon null. Además devuelve "pagina" con el número de "Página N" si se ve.\n' +
+    'La fila "Total:" NO es un producto: no la pongas en "lineas". Si aparece, devuelve sus números ' +
+    'en "total_env" y "total_rcb" (si no aparece en esta foto, pon null).\n' +
+    'Devuelve solo JSON: {"pagina":1,"total_env":null,"total_rcb":null,"lineas":[{"oc":"14863524",' +
+    '"ean":"7750182001199","descripcion":"SAN LUIS AGUA CON GAS BT 625 ML","un_env":15,"un_rcb":15,"dif":0}]}';
+
+  const cuerpo = {
+    contents: [{ parts: [
+      { text: prompt },
+      { inline_data: { mime_type: mime || 'image/jpeg', data: base64 } }
+    ]}],
+    generationConfig: { temperature: 0, responseMimeType: 'application/json' }
+  };
+
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+    modelo + ':generateContent?key=' + encodeURIComponent(key);
+  const resp = UrlFetchApp.fetch(url, {
+    method: 'post', contentType: 'application/json',
+    payload: JSON.stringify(cuerpo), muteHttpExceptions: true
+  });
+  if (resp.getResponseCode() !== 200) {
+    throw new Error('La IA no respondió bien (' + resp.getResponseCode() + '). Intenta de nuevo.');
+  }
+
+  const json = JSON.parse(resp.getContentText());
+  const texto = (((json.candidates || [])[0] || {}).content || {}).parts
+    ?.map(p => p.text || '').join('') || '{}';
+  let datos = {};
+  try { datos = JSON.parse(texto) || {}; } catch (e) { datos = {}; }
+  const lineas = Array.isArray(datos) ? datos : (datos.lineas || []);
+  const num = v => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? null : Number(v);
+
+  const { porEan } = mapaProductos_();
+  const ocs = [];
+  const salida = lineas.map(l => {
+    const crudo = String(l.ean || '').replace(/[^\d?]/g, '');
+    const ean = crudo.indexOf('?') >= 0 ? crudo : limpiarEan_(crudo);
+    const oc = String(l.oc || '').replace(/\D/g, '');
+    if (oc && ocs.indexOf(oc) < 0) ocs.push(oc);
+    const p = porEan[ean];
+    const rcb = num(l.un_rcb !== undefined ? l.un_rcb : l.cantidad);
+    const env = num(l.un_env);
+    const dif = num(l.dif);
+    return {
+      ean, oc,
+      descripcion: p ? p.desc : String(l.descripcion || ''),
+      descripcionFoto: String(l.descripcion || ''),
+      cantidad: rcb,            // lo que cuenta: unidades RECIBIDAS (Un Rcb)
+      enviado: env,             // Un Env = pedido original de la tienda (referencia)
+      // Revisión cruzada: Un Rcb - Un Env debería ser igual a Rep Dif.
+      dudosa: rcb === null || (env !== null && dif !== null && Math.abs((rcb - env) - dif) > 0.001),
+      eanValido: eanValido_(ean),
+      conocido: !!p
+    };
+  });
+  return { pagina: datos.pagina || null, ocs, lineas: salida.filter(l => l.ean || l.descripcionFoto),
+    totalRcb: num(datos.total_rcb), totalEnv: num(datos.total_env) };
+}
+
+/* ---------- Comparación ---------- */
+
+/** Compara la conformidad leída contra TODAS las guías de una orden de compra. */
+function comparar(oc, fecha, leidos, pin) {
+  validarPin_(pin);
+  if (!oc) throw new Error('Debes elegir una orden de compra.');
+  const { porCod, porEan } = mapaProductos_();
+  const esperado = {};
+  const sinEan = [];
+  const guias = [];
+
+  filas_(HOJAS.DOCUMENTOS).forEach(r => {
+    if (String(r.ORDEN_COMPRA).trim() !== oc) return;
+    if (fecha && fechaTxt_(r.FECHA) !== fecha) return;
+    const g = String(r.GUIA || '').trim();
+    if (g && guias.indexOf(g) < 0) guias.push(g);
+    const cod = normCod_(r.COD_INTERNO);
+    const p = porCod[cod];
+    if (!p || !p.ean) {
+      // Entregado según la guía pero NO registrado en Productos: no se puede cruzar.
+      sinEan.push({ cod, desc: String(r.DESCRIPCION || '').trim(), cantidad: Number(r.CANTIDAD) || 0,
+        unidad: String(r.UNIDAD || ''), guia: g });
+      return;
+    }
+    const cant = (Number(r.CANTIDAD) || 0) * p.factor;
+    if (!esperado[p.ean]) esperado[p.ean] = { ean: p.ean, cod, desc: p.desc, esperado: 0 };
+    esperado[p.ean].esperado += cant;
+  });
+  if (!guias.length && !Object.keys(esperado).length && !sinEan.length) {
+    throw new Error('La orden de compra ' + oc + ' no tiene guías cargadas.');
+  }
+
+  const leido = {}, descFoto = {}, enviadoPV = {};
+  (leidos || []).forEach(l => {
+    const ean = limpiarEan_(l.ean);
+    if (!ean) return;
+    leido[ean] = (leido[ean] || 0) + (Number(l.cantidad) || 0);
+    if (l.enviado !== null && l.enviado !== undefined && l.enviado !== '')
+      enviadoPV[ean] = (enviadoPV[ean] || 0) + Number(l.enviado);
+    if (l.descripcion && !descFoto[ean]) descFoto[ean] = String(l.descripcion);
+  });
+
+  const filas = [];
+  Object.values(esperado).forEach(e => {
+    const r = leido[e.ean];
+    let estado;
+    if (r === undefined) estado = 'NO_INGRESADO';
+    else if (r === e.esperado) estado = 'OK';
+    else if (r < e.esperado) estado = 'FALTA';
+    else estado = 'SOBRA';
+    filas.push({ ean: e.ean, cod: e.cod, desc: e.desc, esperado: e.esperado,
+      leido: r === undefined ? 0 : r, diferencia: (r || 0) - e.esperado, estado,
+      enviadoPV: enviadoPV[e.ean] === undefined ? null : enviadoPV[e.ean] });
+  });
+  Object.keys(leido).forEach(ean => {
+    if (esperado[ean]) return;
+    // Pedido por la tienda (Un Env) pero no despachado ni recibido (Un Rcb 0): no es observación.
+    if (!leido[ean]) return;
+    const p = porEan[ean];
+    filas.push({ ean, cod: p ? p.cod : '', desc: p ? p.desc : (descFoto[ean] || 'Producto sin registrar') + ' (código de barras no registrado en Productos)',
+      esperado: 0, leido: leido[ean], diferencia: leido[ean], estado: 'NO_FACTURADO',
+      enviadoPV: enviadoPV[ean] === undefined ? null : enviadoPV[ean] });
+  });
+
+  const orden = { NO_INGRESADO: 0, FALTA: 1, SOBRA: 2, NO_FACTURADO: 3, OK: 4 };
+  filas.sort((a, b) => orden[a.estado] - orden[b.estado]);
+
+  const resumen = { OK: 0, FALTA: 0, SOBRA: 0, NO_INGRESADO: 0, NO_FACTURADO: 0 };
+  filas.forEach(f => resumen[f.estado]++);
+  const conforme = filas.length > 0 && resumen.OK === filas.length && sinEan.length === 0;
+
+  ss_().getSheetByName(HOJAS.REVISIONES).appendRow([
+    new Date(), oc, guias.join(', '), conforme ? 'CONFORME' : 'CON OBSERVACIONES',
+    resumen.OK, resumen.FALTA, resumen.SOBRA, resumen.NO_INGRESADO, resumen.NO_FACTURADO,
+    JSON.stringify(filas)
+  ]);
+
+  return { filas, resumen, conforme, sinEan, guias };
+}
+
+/* ---------- Utilidades de código de barras ---------- */
+
+function limpiarEan_(v) {
+  let s = String(v == null ? '' : v).replace(/\D/g, '');
+  if (s.length === 12) s = '0' + s; // UPC-A como EAN-13
+  return s;
+}
+
+function eanValido_(ean) {
+  if (!/^\d+$/.test(ean) || [8, 12, 13].indexOf(ean.length) < 0) return false;
+  const d = ean.split('').map(Number);
+  const control = d.pop();
+  let suma = 0;
+  d.reverse().forEach((n, i) => suma += n * (i % 2 === 0 ? 3 : 1));
+  return (10 - (suma % 10)) % 10 === control;
+}
+
+/* ---------- Prueba rápida de la clave de Gemini ---------- */
+
+/** Ejecutar a mano: confirma que la clave y el modelo responden. */
+function probarGemini() {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('GEMINI_API_KEY');
+  const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+  if (!key) { Logger.log('❌ Falta GEMINI_API_KEY en las propiedades del script.'); return; }
+  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+    modelo + ':generateContent?key=' + encodeURIComponent(key);
+  const resp = UrlFetchApp.fetch(url, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ contents: [{ parts: [{ text: 'Responde solo: OK' }] }] })
+  });
+  const codigo = resp.getResponseCode();
+  if (codigo === 200) {
+    const j = JSON.parse(resp.getContentText());
+    const texto = (((j.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '';
+    Logger.log('✅ Gemini responde con el modelo ' + modelo + ': ' + texto.trim());
+  } else {
+    Logger.log('❌ Error ' + codigo + ' con el modelo ' + modelo + ':\n' + resp.getContentText().slice(0, 800));
+  }
+}
