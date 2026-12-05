@@ -28,9 +28,11 @@
   .fotos img { width:72px; height:96px; object-fit:cover; border-radius:8px; border:2px solid #ddd; }
   .estado { font-size:14px; color:var(--gris); margin-top:8px; min-height:18px; }
   table { width:100%; border-collapse:collapse; font-size:14px; }
-  td, th { padding:7px 4px; border-bottom:1px solid #eee; text-align:left; vertical-align:middle; }
+  td, th { padding:8px 4px; border-bottom:1px solid #eee; text-align:left; vertical-align:top; }
+  th { vertical-align:bottom; }
   th { font-size:12px; color:var(--gris); }
-  td input { padding:6px; font-size:15px; }
+  td input[type=text], td input[type=number] { padding:10px; font-size:16px; height:44px; }
+  td .x { margin-top:4px; }
   .ean-mal input { border-color:var(--falta); background:#FDECEC; }
   .x { background:none; color:var(--falta); width:auto; padding:4px 8px; font-size:18px; }
   .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
@@ -43,6 +45,12 @@
   .veredicto { font-size:18px; font-weight:800; padding:12px; border-radius:10px; text-align:center;
                margin-bottom:12px; color:#fff; }
   .oculto { display:none !important; }
+  .spinner { display:inline-block; width:18px; height:18px; border:3px solid rgba(255,255,255,.35);
+             border-top-color:#fff; border-radius:50%; animation:gira .8s linear infinite;
+             vertical-align:-3px; margin-right:8px; }
+  button.sec .spinner { border-color:rgba(11,60,120,.25); border-top-color:var(--azul); }
+  @keyframes gira { to { transform:rotate(360deg); } }
+  button.cargando { opacity:.85; cursor:wait; white-space:nowrap; }
   #pantallaPin { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
                  background:var(--fondo); padding:20px; }
   .pin-caja { background:#fff; border-radius:16px; padding:26px 22px; width:100%; max-width:340px;
@@ -117,7 +125,7 @@
     </table>
     <div class="fila-btn">
       <button class="sec" onclick="agregarLinea()">+ Línea</button>
-      <button onclick="compararDoc()">Validar</button>
+      <button id="btnValidar" onclick="compararDoc()">Validar</button>
     </div>
   </section>
 
@@ -243,14 +251,28 @@
     document.getElementById('btnLeer').disabled = fotos.length === 0;
   }
 
+  /* Pone un círculo girando en el botón y lo bloquea; devuelve la función para restaurarlo. */
+  function ocupado(btn, texto) {
+    const original = btn.innerHTML;
+    btn.disabled = true; btn.classList.add('cargando');
+    btn.innerHTML = `<span class="spinner"></span>${texto}`;
+    return {
+      texto: t => { btn.innerHTML = `<span class="spinner"></span>${t}`; },
+      fin: () => { btn.disabled = false; btn.classList.remove('cargando'); btn.innerHTML = original; }
+    };
+  }
+
   async function leerTodo() {
     const est = document.getElementById('estadoLectura');
-    document.getElementById('btnLeer').disabled = true;
+    const bLeer = ocupado(document.getElementById('btnLeer'), 'Leyendo…');
+    const bFoto = document.getElementById('btnFoto'); bFoto.disabled = true;
+    try {
     leidos = [];
     const ocsFoto = [], errores = [];
     totalHoja = null;
     for (let i = 0; i < fotos.length; i++) {
       est.textContent = `Leyendo foto ${i + 1} de ${fotos.length}… (puede tardar unos segundos)`;
+      bLeer.texto(`Leyendo ${i + 1}/${fotos.length}…`);
       try {
         const r = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
         r.ocs.forEach(o => { if (!ocsFoto.includes(o)) ocsFoto.push(o); });
@@ -269,8 +291,10 @@
       avOc.classList.remove('oculto');
     } else avOc.classList.add('oculto');
     est.innerHTML = `Se leyeron ${leidos.length} líneas.` + (errores.length ? '<br>⚠ ' + errores.map(esc).join('<br>⚠ ') : '');
-    document.getElementById('btnLeer').disabled = false;
     pintarLeidos();
+    } finally {
+      bLeer.fin(); bFoto.disabled = !selOc.value;
+    }
   }
 
   function pintarLeidos() {
@@ -323,6 +347,7 @@
     if (!oc) return alert('Primero elige la orden de compra.');
     const malos = leidos.filter(l => !eanOk(l.ean) || l.cantidad == null).length;
     if (malos && !confirm(`Hay ${malos} línea(s) con código o cantidad dudosa. ¿Validar igual?`)) return;
+    const bVal = ocupado(document.getElementById('btnValidar'), 'Validando…');
     try {
       ultimo = await llamar('comparar', oc, inpFecha.value,
         leidos.map(l => ({ ean: l.ean, cantidad: l.cantidad, enviado: l.enviado ?? null,
@@ -330,6 +355,7 @@
       ultimo.doc = `OC ${oc} (guías ${ultimo.guias.join(', ')})`;
       pintarResultado();
     } catch (e) { err(e); }
+    finally { bVal.fin(); }
   }
 
   function pintarResultado() {
@@ -360,7 +386,26 @@
     r.filas.filter(f => f.estado !== 'OK').forEach(f =>
       t += `\n• ${f.desc}: ${ETQ[f.estado]} (doc ${f.esperado} / conf ${f.leido})`);
     r.sinEan.forEach(s => t += `\n• ${s.desc} (cód. ${s.cod}): ENTREGADO ${s.cantidad} ${s.unidad}, NO REGISTRADO, revisar a mano`);
-    navigator.clipboard.writeText(t).then(() => alert('Reporte copiado.'));
+    copiarTexto(t);
+  }
+
+  /* Copia al portapapeles; si el navegador o la APK no lo permiten, usa un método alternativo
+     y, como último recurso, muestra el texto para copiarlo a mano. */
+  function copiarTexto(t) {
+    const avisar = () => alert('Reporte copiado. Ya puedes pegarlo en WhatsApp.');
+    const respaldo = () => {
+      const ta = document.createElement('textarea');
+      ta.value = t; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.top = '-1000px';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, t.length);
+      let ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      document.body.removeChild(ta);
+      if (ok) avisar(); else prompt('Copia el reporte (mantén presionado y elige Copiar):', t);
+    };
+    try {
+      if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(avisar, respaldo);
+      else respaldo();
+    } catch (e) { respaldo(); }
   }
 
   function llamar(fn, ...args) {
