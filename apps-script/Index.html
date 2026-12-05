@@ -129,7 +129,7 @@
     <div id="detalle"></div>
     <div class="fila-btn">
       <button class="sec" onclick="copiarReporte()">Copiar reporte</button>
-      <button onclick="location.reload()">Nueva revisión</button>
+      <button onclick="nuevaRevision()">Nueva revisión</button>
     </div>
   </section>
 </main>
@@ -301,6 +301,19 @@
               value="${l.cantidad ?? ''}" onchange="leidos[${i}].cantidad=Number(this.value); pintarLeidos()"></td>
         <td><button class="x" onclick="leidos.splice(${i},1); pintarLeidos()">✕</button></td>
       </tr>`).join('');
+  }
+
+  /* Limpia todo y vuelve al paso 1 sin recargar (recargar deja en blanco el marco de Apps Script). */
+  function nuevaRevision() {
+    fotos.length = 0; leidos = []; ultimo = null; totalHoja = null;
+    pintarMiniaturas();
+    ['secLeidos', 'secResultado', 'avisoOcFoto'].forEach(id => document.getElementById(id).classList.add('oculto'));
+    document.getElementById('estadoLectura').textContent = '';
+    document.getElementById('tablaLeidos').innerHTML = '';
+    document.getElementById('avisoTotal').textContent = '';
+    document.getElementById('avisoTotal').className = 'aviso';
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    cargarOrdenes();   // vuelve a leer las órdenes (y XML nuevos del Drive)
   }
 
   function agregarLinea() { leidos.push({ ean: '', cantidad: null }); pintarLeidos(); }
