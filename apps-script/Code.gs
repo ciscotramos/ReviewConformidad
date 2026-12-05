@@ -522,17 +522,18 @@ function ocrDrive_(base64, mime) {
 /* ---------- Lector de texto OCR (sin IA) ---------- */
 
 /**
- * Convierte el texto del OCR de una conformidad SPSA en { pagina, total_rcb, total_env, lineas[] },
- * igual que la respuesta de la IA. El OCR puede devolver la tabla por filas o por columnas,
- * puede perder los signos negativos y los puntos decimales: aquí se tolera todo eso.
+ * Convierte el texto del OCR de una conformidad SPSA en { total_rcb, total_env, lineas[] },
+ * igual que la respuesta de la IA. El OCR puede devolver la tabla por filas, por columnas
+ * o agrupando varias filas (primero los códigos, luego las cantidades); también puede perder
+ * signos, puntos decimales o pegar el LPNs a la cantidad. Se prueban las formas posibles de
+ * emparejar códigos y cantidades y se queda la que más filas cuadran (Rcb − Env = Dif).
  */
 function parsearOcrConformidad_(texto) {
   texto = String(texto || '').replace(/\\/g, '');
   const lineas = texto.split(/\r?\n/).map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const reEan = /(?:^|[^\d])(\d{12,13})(?!\d)/;
-  // Cantidad con 2 decimales; si el OCR pegó el LPNs ("60.001") se toma solo "60.00"
-  const reNum = /-?\d+[.,]\d{2}/g;
-  const esNumLinea = l => /^-?\d+[.,]\d{2}\d?$/.test(l);
+  const reEanG = /(?:^|[^\d])(\d{12,13})(?!\d)/g;
+  const reNum = /-?\d+[.,]\d{2}/g;                       // "60.001" (LPNs pegado) -> "60.00"
+  const esNumLinea = l => /^-?\d+[.,]\d{2}\d?-?$/.test(l);
   const num = s => Number(String(s).replace(',', '.'));
 
   // OC: el número de 8 dígitos que empieza con 1 y más se repite
@@ -540,97 +541,97 @@ function parsearOcrConformidad_(texto) {
   (texto.match(/(?:^|\D)(1\d{7})(?!\d)/g) || []).forEach(m => { const o = m.replace(/\D/g, ''); cuentaOc[o] = (cuentaOc[o] || 0) + 1; });
   const oc = Object.keys(cuentaOc).sort((a, b) => cuentaOc[b] - cuentaOc[a])[0] || '';
 
-  // Fila "Total:" (números en la misma línea o en la de antes/después; a veces sin punto: "100" = 1.00)
-  let totalEnv = null, totalRcb = null, idxTotal = lineas.findIndex(l => /^total\b/i.test(l));
+  // ---- Fila "Total:" ----
+  let totalEnv = null, totalRcb = null;
+  const idxTotal = lineas.findIndex(l => /^total\b/i.test(l));
   const lineasTotal = new Set();
   if (idxTotal >= 0) {
-    // Caso Drive: cada total en su línea, justo antes de "Total:" (Env, Rcb, Dif y LPNs)
+    // a) cada total en su línea, justo antes de "Total:" (Env, Rcb, Dif y LPNs)
     const prev = [];
     for (let j = idxTotal - 1; j >= 0 && prev.length < 4; j--) {
       if (esNumLinea(lineas[j])) prev.unshift(j);
-      else if (/^\d{1,3}$/.test(lineas[j])) continue;       // LPNs suelto
+      else if (/^\d{1,3}$/.test(lineas[j])) continue;
       else break;
     }
     if (prev.length >= 3) {
-      totalEnv = num(lineas[prev[prev.length - 3]].match(reNum)[0]);
-      totalRcb = num(lineas[prev[prev.length - 2]].match(reNum)[0]);
-      prev.slice(-3).forEach(j => lineasTotal.add(j));
+      const ult = prev.slice(-3);
+      totalEnv = num(lineas[ult[0]].match(reNum)[0]);
+      totalRcb = num(lineas[ult[1]].match(reNum)[0]);
+      ult.forEach(j => lineasTotal.add(j));
+    } else {
+      // b) en la misma línea o la de al lado; a veces sin punto ("100" = 1.00)
+      for (const j of [idxTotal, idxTotal + 1, idxTotal - 1]) {
+        const l = lineas[j]; if (!l) continue;
+        const toks = (l.replace(/^total:?/i, '').match(/-?\d+(?:[.,]\d{2})?/g) || [])
+          .map(t => /[.,]/.test(t) ? num(t) : (t.length >= 3 && /00$/.test(t) ? Number(t) / 100 : null));
+        if (toks.length >= 2 && toks[0] != null && toks[1] != null) { totalEnv = toks[0]; totalRcb = toks[1]; lineasTotal.add(j); break; }
+      }
     }
   }
-  if (idxTotal >= 0 && totalEnv == null) {
-    for (const j of [idxTotal, idxTotal + 1, idxTotal - 1]) {
-      const l = lineas[j]; if (!l) continue;
-      let toks = (l.replace(/^total:?/i, '').match(/-?\d+(?:[.,]\d{2})?/g) || []);
-      toks = toks.map(t => /[.,]/.test(t) ? num(t) : (t.length >= 3 && /00$/.test(t) ? Number(t) / 100 : null));
-      if (toks.length >= 2 && toks[0] != null && toks[1] != null) { totalEnv = toks[0]; totalRcb = toks[1]; break; }
-    }
-  }
-  const finTabla = idxTotal >= 0 ? idxTotal - 1 : lineas.length;
 
-  // Códigos de barras en orden de aparición (sin repetir la misma línea)
-  const filasEan = [];
+  // ---- Códigos de barras y cantidades, en orden de aparición ----
+  const eans = [];          // { ean, i (línea), desc }
+  const nums = [];          // { v, i }
+  const marcas = [];        // líneas "P146REC01" (fin de cada fila)
   lineas.forEach((l, i) => {
-    if (i >= finTabla + 1 && idxTotal >= 0) return;
-    const m = l.match(reEan);
-    if (m && !/^ASN\d+$/i.test(l) && !/nro proveed|ruc/i.test(l)) filasEan.push({ i, ean: m[1], linea: l });
+    if (/nro proveed|ruc/i.test(l)) return;
+    let m; reEanG.lastIndex = 0;
+    const enLinea = [];
+    while ((m = reEanG.exec(l))) enLinea.push(m[1]);
+    enLinea.forEach(e => eans.push({ ean: e, i, desc: '' }));
+    if (enLinea.length === 1) {   // descripción en la misma línea o en la siguiente
+      const resto = l.slice(l.indexOf(enLinea[0]) + enLinea[0].length).split(reNum)[0].trim();
+      if (/[A-Za-z]{3}/.test(resto)) eans[eans.length - 1].desc = resto;
+    }
+    if (/^P1\w{2}RE[CG]/i.test(l)) marcas.push(i);
+    if (!lineasTotal.has(i) && !/\d{4}-\d{2}-\d{2}/.test(l)) {
+      (l.match(reNum) || []).forEach(t => nums.push({ v: num(t), i }));
+    }
   });
-  const N = filasEan.length;
+  const N = eans.length;
   if (!N) return { pagina: null, total_env: totalEnv, total_rcb: totalRcb, lineas: [] };
-
-  // ---- Intento 1: tabla por filas (código y cantidades en la misma línea) ----
-  const porFila = filasEan.map((f, k) => {
-    let resto = f.linea.slice(f.linea.indexOf(f.ean) + f.ean.length);
-    let nums = resto.match(reNum) || [];
-    // si faltan números, mirar las líneas siguientes hasta el próximo código
-    const hasta = k + 1 < N ? filasEan[k + 1].i : (idxTotal >= 0 ? idxTotal : lineas.length);
-    for (let j = f.i + 1; nums.length < 3 && j < hasta; j++) {
-      if (lineasTotal.has(j)) break;
-      nums = nums.concat(lineas[j].match(reNum) || []);
-    }
-    let desc = resto.split(reNum)[0].replace(/[^A-Za-zÑñÁÉÍÓÚ0-9 .\/+-]/g, '').trim();
-    if (!desc && lineas[f.i + 1] && /[A-Za-z]{3}/.test(lineas[f.i + 1]) && !esNumLinea(lineas[f.i + 1])) desc = lineas[f.i + 1];
-    return { ean: f.ean, desc, nums: nums.map(num) };
+  // descripción en la línea siguiente (solo si es de un único producto)
+  eans.forEach((e, k) => {
+    if (e.desc) return;
+    const sig = lineas[e.i + 1] || '';
+    // Si hay otros códigos pegados (antes o después), Drive juntó varias descripciones en una línea:
+    // no se puede saber cuál es de cuál, así que se deja vacía (la app usa la de la hoja Productos).
+    const otroCerca = (k + 1 < N && eans[k + 1].i <= e.i + 3) || (k > 0 && eans[k - 1].i >= e.i - 3);
+    if (!otroCerca && /[A-Za-z]{3}/.test(sig) && !esNumLinea(sig) && !/^ASN|descrip|nro |cod barra/i.test(sig)) e.desc = sig;
   });
-  const filasOk = porFila.filter(r => r.nums.length >= 3).length;
 
-  let filas;
-  if (filasOk >= Math.ceil(N * 0.8)) {
-    filas = porFila.map(r => ({ ean: r.ean, descripcion: r.desc, env: r.nums[0], rcb: r.nums[1], dif: r.nums[2] }));
-  } else {
-    // ---- Intento 2: tabla por columnas (bloques de N números seguidos) ----
-    const bloques = []; let actual = [];
-    lineas.slice(0, idxTotal >= 0 ? idxTotal : lineas.length).forEach((l, j) => {
-      if (esNumLinea(l) && !lineasTotal.has(j)) actual.push(num(l.match(reNum)[0]));
-      else { if (actual.length) bloques.push(actual); actual = []; }
-    });
-    if (actual.length) bloques.push(actual);
-    let cols = bloques.filter(b => b.length === N);
-    if (cols.length < 3) {   // si los bloques vienen pegados, cortarlos de N en N
-      const todos = [].concat(...bloques);
-      cols = [];
-      for (let p = 0; p + N <= todos.length && cols.length < 3; p += N) cols.push(todos.slice(p, p + N));
-    }
-    // Descripciones: líneas con letras entre "Descrip" y el siguiente bloque, en orden
-    const iDesc = lineas.findIndex(l => /descrip/i.test(l));
-    const descs = [];
-    for (let j = iDesc + 1; iDesc >= 0 && j < lineas.length && descs.length < N; j++) {
-      const l = lineas[j];
-      if (esNumLinea(l) || /comprobante|observaciones|usuario|firma|un env|cod compa/i.test(l)) break;
-      if (/[A-Za-z]{3}/.test(l) && !reEan.test(l)) descs.push(l);
-    }
-    filas = filasEan.map((f, k) => ({
-      ean: f.ean, descripcion: descs[k] || '',
-      env: cols[0] ? cols[0][k] : null, rcb: cols[1] ? cols[1][k] : null, dif: cols[2] ? cols[2][k] : null
-    }));
+  // ---- Formas de emparejar ----
+  const candidatos = [];
+  const v = nums.map(n => n.v);
+  // A) por filas: de 3 en 3 en el orden de aparición (Env, Rcb, Dif)
+  if (v.length >= 3 * N) candidatos.push(eans.map((e, k) => [v[3 * k], v[3 * k + 1], v[3 * k + 2]]));
+  // B) por columnas: N de Env, luego N de Rcb, luego N de Dif
+  if (v.length >= 3 * N) candidatos.push(eans.map((e, k) => [v[k], v[N + k], v[2 * N + k]]));
+  // C) por grupos que terminan en "P146REC01": tolera números perdidos en una fila
+  if (marcas.length >= N) {
+    const grupos = []; let desde = -1;
+    marcas.forEach(mk => { grupos.push(nums.filter(n => n.i > desde && n.i < mk).map(n => n.v)); desde = mk; });
+    const utiles = grupos.filter(g => g.length);
+    if (utiles.length === N) candidatos.push(eans.map((e, k) => [utiles[k][0], utiles[k][1], utiles[k][2]]));
   }
+  // D) cada código con los números de su propia línea o las siguientes (tabla por filas clásica)
+  candidatos.push(eans.map((e, k) => {
+    const hasta = k + 1 < N ? eans[k + 1].i : (idxTotal >= 0 ? idxTotal : lineas.length);
+    const propios = nums.filter(n => n.i >= e.i && n.i < Math.max(hasta, e.i + 1)).map(n => n.v);
+    return [propios[0], propios[1], propios[2]];
+  }));
 
-  // El OCR suele perder el signo menos: si |Rcb - Env| = |Dif|, el Dif correcto es Rcb - Env.
+  const cuadra = t => t[0] != null && t[1] != null && t[2] != null && Math.abs(Math.abs(t[1] - t[0]) - Math.abs(t[2])) < 0.001;
+  let mejor = candidatos[0], puntos = -1;
+  candidatos.forEach(c => { const p = c.filter(cuadra).length; if (p > puntos) { puntos = p; mejor = c; } });
+
+  // El OCR suele perder el signo menos: si |Rcb − Env| = |Dif|, el Dif correcto es Rcb − Env.
   return {
     pagina: null, total_env: totalEnv, total_rcb: totalRcb,
-    lineas: filas.map(f => {
-      let dif = f.dif;
-      if (f.env != null && f.rcb != null && dif != null && Math.abs(Math.abs(f.rcb - f.env) - Math.abs(dif)) < 0.001) dif = f.rcb - f.env;
-      return { oc, ean: f.ean, descripcion: f.descripcion, un_env: f.env, un_rcb: f.rcb, dif };
+    lineas: eans.map((e, k) => {
+      const [env, rcb, difLeida] = mejor[k];
+      const dif = cuadra(mejor[k]) ? rcb - env : (difLeida == null ? null : difLeida);
+      return { oc, ean: e.ean, descripcion: e.desc, un_env: env == null ? null : env, un_rcb: rcb == null ? null : rcb, dif };
     })
   };
 }
