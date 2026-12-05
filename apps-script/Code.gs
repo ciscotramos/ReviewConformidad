@@ -308,6 +308,9 @@ function leerFoto(base64, mime, pin) {
     '- "un_env": número de la columna Un Env\n' +
     '- "un_rcb": número de la columna Un Rcb (unidades recibidas)\n' +
     '- "dif": número de la columna Rep Dif rcb (puede ser negativo)\n' +
+    'Las cantidades (Un Env, Un Rcb, Rep Dif) SIEMPRE son números enteros escritos con ".00" ' +
+    '(por ejemplo 60.00, 15.00, 1.00, -24.00): devuélvelas como enteros. Las medidas de la descripción ' +
+    '(como 2.25L o 600ML) no son cantidades.\n' +
     'No confundas Un Env con Un Rcb: son columnas distintas y pueden tener valores distintos ' +
     '(por ejemplo Un Env 21.00 y Un Rcb 0.00). Ignora encabezados, Observaciones, firmas y pie de página. ' +
     'Si un dígito del código de barras no se lee con claridad, pon "?" en su lugar; no lo adivines. ' +
@@ -323,7 +326,8 @@ function leerFoto(base64, mime, pin) {
   let datos = {};
   try { datos = JSON.parse(extraerJson_(texto)) || {}; } catch (e) { datos = {}; }
   const lineas = Array.isArray(datos) ? datos : (datos.lineas || []);
-  const num = v => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? null : Number(v);
+  // Cantidades siempre enteras (la conformidad usa "60.00"): se redondean por si la IA deja decimales
+  const num = v => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? null : Math.round(Number(v));
 
   const { porEan } = mapaProductos_();
   const ocs = [];
@@ -532,9 +536,22 @@ function parsearOcrConformidad_(texto) {
   texto = String(texto || '').replace(/\\/g, '');
   const lineas = texto.split(/\r?\n/).map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const reEanG = /(?:^|[^\d])(\d{12,13})(?!\d)/g;
-  const reNum = /-?\d+[.,]\d{2}/g;                       // "60.001" (LPNs pegado) -> "60.00"
-  const esNumLinea = l => /^-?\d+[.,]\d{2}\d?-?$/.test(l);
-  const num = s => Number(String(s).replace(',', '.'));
+  // Las cantidades de la conformidad SIEMPRE son enteras con ".00" (60.00, 15.00, 1.00).
+  // - En una línea con más texto solo se aceptan "x.00" (o ".OO" mal leído): así no se cuelan
+  //   medidas de la descripción como "2.25L" o "1.5L".
+  // - Una línea que es solo un número se acepta con cualquier decimal ("15.08" -> 15, "60.001" -> 60)
+  //   o sin punto si termina en 00 ("6000" -> 60).
+  const reNum = /-?\d+[.,][0Oo]{2}/g;
+  const reNumSolo = /^-?\d+[.,][\dOo]{2}\d?-?$/;
+  const reSinPunto = /^-?\d{1,4}00$/;
+  const esNumLinea = l => reNumSolo.test(l) || reSinPunto.test(l);
+  const num = s => {
+    const t = String(s).trim();
+    if (reSinPunto.test(t)) return Math.trunc(Number(t) / 100);
+    const m = t.match(/-?\d+/);
+    return m ? Number(m[0]) : NaN;          // siempre entero: se descartan los decimales
+  };
+  const numsDeLinea = l => esNumLinea(l) ? [l] : (l.match(reNum) || []);
 
   // OC: el número de 8 dígitos que empieza con 1 y más se repite
   const cuentaOc = {};
@@ -555,8 +572,8 @@ function parsearOcrConformidad_(texto) {
     }
     if (prev.length >= 3) {
       const ult = prev.slice(-3);
-      totalEnv = num(lineas[ult[0]].match(reNum)[0]);
-      totalRcb = num(lineas[ult[1]].match(reNum)[0]);
+      totalEnv = num(numsDeLinea(lineas[ult[0]])[0]);
+      totalRcb = num(numsDeLinea(lineas[ult[1]])[0]);
       ult.forEach(j => lineasTotal.add(j));
     } else {
       // b) en la misma línea o la de al lado; a veces sin punto ("100" = 1.00)
@@ -585,7 +602,8 @@ function parsearOcrConformidad_(texto) {
     }
     if (/^P1\w{2}RE[CG]/i.test(l)) marcas.push(i);
     if (!lineasTotal.has(i) && !/\d{4}-\d{2}-\d{2}/.test(l)) {
-      (l.match(reNum) || []).forEach(t => nums.push({ v: num(t), i }));
+      // sin códigos de barras ni OC en la línea, para no confundir dígitos
+      if (!enLinea.length || !esNumLinea(l)) numsDeLinea(l).forEach(t => nums.push({ v: num(t), i }));
     }
   });
   const N = eans.length;
