@@ -543,7 +543,9 @@ function parsearOcrConformidad_(texto) {
 
   // ---- Fila "Total:" ----
   let totalEnv = null, totalRcb = null;
-  const idxTotal = lineas.findIndex(l => /^total\b/i.test(l));
+  // "Total:" puede venir solo en su línea o pegado a otro texto ("Observaciones Total:"), o mal leído ("Tota1")
+  let idxTotal = lineas.findIndex(l => /^tota[l1I]\b/i.test(l));
+  if (idxTotal < 0) idxTotal = lineas.findIndex(l => /\btota[l1I]\s*:/i.test(l));
   const lineasTotal = new Set();
   if (idxTotal >= 0) {
     // a) cada total en su línea, justo antes de "Total:" (Env, Rcb, Dif y LPNs)
@@ -562,9 +564,22 @@ function parsearOcrConformidad_(texto) {
       // b) en la misma línea o la de al lado; a veces sin punto ("100" = 1.00)
       for (const j of [idxTotal, idxTotal + 1, idxTotal - 1]) {
         const l = lineas[j]; if (!l) continue;
-        const toks = (l.replace(/^total:?/i, '').match(/-?\d+(?:[.,]\d{2})?/g) || [])
+        const toks = (l.replace(/^.*tota[l1I]\s*:?/i, '').match(/-?\d+(?:[.,]\d{2})?/g) || [])
           .map(t => /[.,]/.test(t) ? num(t) : (t.length >= 3 && /00$/.test(t) ? Number(t) / 100 : null));
         if (toks.length >= 2 && toks[0] != null && toks[1] != null) { totalEnv = toks[0]; totalRcb = toks[1]; lineasTotal.add(j); break; }
+      }
+    }
+    if (totalEnv == null) {
+      // c) cada total en su línea, DESPUÉS de "Total:" (puede haber texto o el LPNs en medio)
+      const sig = [];
+      for (let j = idxTotal + 1; j < lineas.length && j <= idxTotal + 8 && sig.length < 3; j++) {
+        if (esNumLinea(lineas[j])) sig.push(j);
+        else if (sig.length && !/^\d{1,3}$/.test(lineas[j])) break;
+      }
+      if (sig.length >= 2) {
+        totalEnv = num(lineas[sig[0]].match(reNum)[0]);
+        totalRcb = num(lineas[sig[1]].match(reNum)[0]);
+        sig.forEach(j => lineasTotal.add(j));
       }
     }
   }
