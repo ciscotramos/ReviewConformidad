@@ -445,6 +445,14 @@ function llamarClaude_(key, modelo, prompt, base64, mime) {
 /* ---------- OCR de Google Drive (gratis) ---------- */
 
 /**
+ * No se ejecuta nunca. Solo existe para que Apps Script pida el permiso completo de Drive
+ * (crear y borrar archivos), que necesita el OCR. Sin esto solo pide "ver" Drive y el OCR da 403.
+ */
+function permisoDriveCompleto_() {
+  DriveApp.createFile('permiso', 'x').setTrashed(true);
+}
+
+/**
  * Sube la foto a Drive convirtiéndola en documento de Google (Drive aplica OCR),
  * exporta el texto y borra el documento temporal.
  */
