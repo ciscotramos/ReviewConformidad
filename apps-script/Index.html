@@ -47,6 +47,29 @@
   .filtros button:disabled { opacity:.35; }
   .filtro-cap { font-size:12px; color:var(--gris); margin:0 0 10px 2px; }
   .filtro-cap a { color:var(--granate); font-weight:700; }
+  .resumen { display:flex; gap:8px; margin-bottom:10px; }
+  .resumen div { flex:1; background:#F3F7F6; border-radius:10px; padding:8px 4px; text-align:center; }
+  .resumen b { display:block; font-size:20px; color:var(--azul); }
+  .resumen span { font-size:11px; color:var(--gris); }
+  .ver-detalle { display:flex; align-items:center; justify-content:space-between; margin-top:4px;
+                 background:#fff; color:var(--azul); border:1.5px solid #DFE5E3; padding:11px 12px; font-size:14px; }
+  .ver-detalle .n { background:#E6F4F2; color:var(--ok); border-radius:20px; padding:1px 9px; font-size:12px; margin-left:6px; }
+  .fila-c { border-bottom:1px solid #eee; padding:8px 4px; font-size:13px; cursor:pointer; }
+  .fila-c .top { display:flex; align-items:center; gap:8px; }
+  .fila-c .pt { width:8px; height:8px; border-radius:50%; background:var(--ok); flex:none; }
+  .fila-c .nm { flex:1; min-width:0; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .fila-c .q { font-weight:800; color:#2B3439; white-space:nowrap; }
+  .fila-c .q small { color:#8A949A; font-weight:500; }
+  .fila-c .ex { display:none; padding:4px 0 0 16px; font-size:12px; }
+  .fila-c.abierta { background:#F7FAF9; border-radius:8px; }
+  .fila-c.abierta .ex { display:block; }
+  .leyenda-c { font-size:11px; color:#8A949A; text-align:right; margin-top:4px; }
+  .fab { position:fixed; right:14px; bottom:18px; width:44px; height:44px; border-radius:50%; padding:0;
+         background:rgba(38,70,83,.9); color:#fff; font-size:20px; font-weight:900; z-index:20;
+         box-shadow:0 2px 10px rgba(0,0,0,.25); opacity:0; transform:scale(.6); pointer-events:none;
+         transition:opacity .2s, transform .2s; display:flex; align-items:center; justify-content:center; }
+  .fab.visible { opacity:1; transform:scale(1); pointer-events:auto; }
+  .fab svg { width:22px; height:22px; }
   .item { display:flex; gap:10px; align-items:flex-start; padding:8px 9px; border-radius:10px;
           background:#FAFAF8; border:1px solid #eee; margin-bottom:7px; }
   .item .circ { width:30px; height:30px; border-radius:50%; display:flex; align-items:center;
@@ -153,16 +176,24 @@
   <section class="card oculto" id="secResultado">
     <div class="paso">Resultado</div>
     <div id="veredicto" class="veredicto"></div>
+    <div class="resumen" id="resumen"></div>
     <div id="sinRegistro"></div>
-    <div class="filtros" id="filtros"></div>
-    <div class="filtro-cap" id="filtroCap"></div>
-    <div id="detalle"></div>
+    <div id="bloqueObs">
+      <div class="filtros" id="filtros"></div>
+      <div class="filtro-cap" id="filtroCap"></div>
+      <div id="detalle"></div>
+    </div>
+    <button class="ver-detalle" id="btnDetalle" onclick="alternarDetalle()"></button>
+    <div id="listaConformes" class="oculto"></div>
     <div class="fila-btn">
       <button class="sec" onclick="copiarReporte()">Copiar reporte</button>
       <button onclick="nuevaRevision()">Nueva revisión</button>
     </div>
   </section>
 </main>
+
+<!-- Botón flotante inteligente: ↓ al bajar, ↑ al subir; se oculta al dejar de deslizar -->
+<button id="fab" class="fab" aria-label="Desplazar" onclick="fabClick()"></button>
 
 <script>
   const fotos = [];        // {b64, mime, url}
@@ -174,6 +205,8 @@
                 NO_INGRESADO:'No ingresado', NO_FACTURADO:'En la conformidad pero no en las guías' };
   const ETQ_CORTA = { OBS:'observaciones', OK:'conformes', FALTA:'con faltante', SOBRA:'ingresados de más',
                       NO_INGRESADO:'no ingresados', NO_FACTURADO:'que no están en las guías' };
+  const ETQ_UNA = { OBS:'observación', OK:'conforme', FALTA:'con faltante', SOBRA:'ingresado de más',
+                    NO_INGRESADO:'no ingresado', NO_FACTURADO:'que no está en las guías' };
   // Íconos (trazo simple, heredan el color del texto)
   const SVG = {
     OBS:'<path d="M5 7h14M5 12h14M5 17h9"/>',
@@ -374,6 +407,8 @@
     document.getElementById('tablaLeidos').innerHTML = '';
     document.getElementById('avisoTotal').textContent = '';
     document.getElementById('avisoTotal').className = 'aviso';
+    detalleAbierto = false;
+    document.getElementById('listaConformes').classList.add('oculto');
     window.scrollTo({ top: 0, behavior: 'smooth' });
     cargarOrdenes();   // vuelve a leer las órdenes (y XML nuevos del Drive)
   }
@@ -396,6 +431,8 @@
     finally { bVal.fin(); }
   }
 
+  let detalleAbierto = false;
+
   function pintarResultado() {
     const r = ultimo;
     document.getElementById('secResultado').classList.remove('oculto');
@@ -403,35 +440,43 @@
     ver.innerHTML = (r.conforme ? ico('OK') + 'TODO CONFORME' : ico('ALERTA') + 'HAY OBSERVACIONES') +
       `<small>OC ${esc(selOc.value)}</small>`;
     ver.style.background = r.conforme ? 'var(--ok)' : 'var(--falta)';
+
+    // Resumen: productos, unidades recibidas y observaciones
+    const nObs = r.filas.filter(f => f.estado !== 'OK').length;
+    const unidades = r.filas.reduce((a, f) => a + (Number(f.leido) || 0), 0);
+    document.getElementById('resumen').innerHTML =
+      `<div><b>${r.filas.length}</b><span>${r.filas.length === 1 ? 'producto' : 'productos'}</span></div>` +
+      `<div><b>${unidades}</b><span>unidades recibidas</span></div>` +
+      `<div><b style="color:${nObs ? 'var(--falta)' : 'var(--azul)'}">${nObs + r.sinEan.length}</b><span>${nObs + r.sinEan.length === 1 ? 'observación' : 'observaciones'}</span></div>`;
+
     document.getElementById('sinRegistro').innerHTML = r.sinEan.length
       ? `<div class="alerta" style="margin:0 0 10px"><b>⚠ Entregado pero NO registrado en Productos (${r.sinEan.length})</b>
          <span>Salieron en la guía pero no tienen código de barras registrado. Verifícalos a mano:</span>` +
         r.sinEan.map(s => `<span class="linea-sr"><b>${esc(s.desc)}</b><br>${D('Cód.', esc(s.cod))}${D('Entregado', s.cantidad + ' ' + esc(s.unidad))}${D('Guía', esc(s.guia))}</span>`).join('') +
         `</div>` : '';
-    const nObs = r.filas.filter(f => f.estado !== 'OK').length;
-    filtro = nObs ? 'OBS' : 'OK';
-    pintarFiltro();
+
+    // Observaciones: se muestran abiertas, con la barra de filtros
+    document.getElementById('bloqueObs').classList.toggle('oculto', !nObs);
+    filtro = 'OBS';
+    if (nObs) pintarFiltro();
+
+    // Conformes: lista compacta cerrada
+    detalleAbierto = false;
+    pintarConformes();
     document.getElementById('secResultado').scrollIntoView({ behavior: 'smooth' });
   }
 
-  /* "(12 paq × 6)": cuántos paquetes salieron en las guías y por cuánto se multiplicó. */
-  function detalleGuia(f) {
-    if (!f.bultos || !f.factor || f.factor === 1) return '';
-    const u = f.unidadGuia === 'NIU' ? 'und' : 'paq';
-    return ` (${f.bultos} ${u} × ${f.factor})`;
-  }
-
-  /* Barra segmentada: ícono + número; al tocar filtra la lista. */
+  /* Barra segmentada solo con tipos de observación. */
   function pintarFiltro() {
     const r = ultimo;
     const cuenta = { OBS: r.filas.filter(f => f.estado !== 'OK').length };
-    ['NO_INGRESADO', 'FALTA', 'SOBRA', 'NO_FACTURADO', 'OK'].forEach(k => cuenta[k] = r.resumen[k] || 0);
-    document.getElementById('filtros').innerHTML = ['OBS', 'NO_INGRESADO', 'FALTA', 'SOBRA', 'NO_FACTURADO', 'OK']
+    ['NO_INGRESADO', 'FALTA', 'SOBRA', 'NO_FACTURADO'].forEach(k => cuenta[k] = r.resumen[k] || 0);
+    document.getElementById('filtros').innerHTML = ['OBS', 'NO_INGRESADO', 'FALTA', 'SOBRA', 'NO_FACTURADO']
       .map(k => `<button class="${filtro === k ? 'on' : ''}" ${cuenta[k] ? '' : 'disabled'}
           style="color:${k === 'OBS' ? 'var(--azul)' : color(k)}" title="${k === 'OBS' ? 'Todas las observaciones' : ETQ[k]}"
           onclick="filtro='${k}'; pintarFiltro()">${ico(k)}${cuenta[k]}</button>`).join('');
     const lista = r.filas.filter(f => filtro === 'OBS' ? f.estado !== 'OK' : f.estado === filtro);
-    document.getElementById('filtroCap').innerHTML = `Mostrando <b>${lista.length} ${ETQ_CORTA[filtro]}</b>` +
+    document.getElementById('filtroCap').innerHTML = `Mostrando <b>${lista.length} ${(lista.length === 1 ? ETQ_UNA : ETQ_CORTA)[filtro]}</b>` +
       (filtro === 'OBS' ? '. Toca un ícono para filtrar.' : `<a href="#" style="margin-left:10px" onclick="filtro='OBS';pintarFiltro();return false">Ver todas</a>`);
     document.getElementById('detalle').innerHTML = lista.map(f => {
       const dif = f.diferencia > 0 ? '+' + f.diferencia : f.diferencia < 0 ? '−' + Math.abs(f.diferencia) : '0';
@@ -443,9 +488,64 @@
         <div class="circ" style="background:${color(f.estado)}">${ico(f.estado)}</div>
         <div class="txt"><b>${esc(f.desc)}</b><span>${linea}</span>
           <span>${D('EAN', esc(f.ean))}${f.cod ? D('Cód.', esc(f.cod)) : ''}</span></div>
-        ${f.estado === 'OK' ? '' : `<div class="dif" style="color:${color(f.estado)}">${dif}</div>`}
+        <div class="dif" style="color:${color(f.estado)}">${dif}</div>
       </div>`;
     }).join('');
+  }
+
+  /* Conformes: botón "Ver detalle" y lista de una línea (tocar una fila muestra EAN y código). */
+  function pintarConformes() {
+    const r = ultimo;
+    const ok = r.filas.filter(f => f.estado === 'OK');
+    const btn = document.getElementById('btnDetalle');
+    const caja = document.getElementById('listaConformes');
+    btn.classList.toggle('oculto', !ok.length);
+    const titulo = r.conforme ? 'detalle de productos' : 'productos conformes';
+    btn.innerHTML = `<span>${detalleAbierto ? 'Ocultar' : 'Ver'} ${titulo} <span class="n">${ok.length}</span></span><span>${detalleAbierto ? '▴' : '▾'}</span>`;
+    caja.classList.toggle('oculto', !detalleAbierto);
+    if (!detalleAbierto) { caja.innerHTML = ''; return; }
+    caja.innerHTML = ok.map(f => `<div class="fila-c" onclick="this.classList.toggle('abierta')">
+        <div class="top"><span class="pt"></span><span class="nm">${esc(f.desc)}</span>
+          <span class="q">${f.leido} <small>/ ${f.esperado}</small></span></div>
+        <div class="ex">${D('EAN', esc(f.ean))}${f.cod ? D('Cód.', esc(f.cod)) : ''}</div>
+      </div>`).join('') + `<div class="leyenda-c">Recibido / Guía</div>`;
+  }
+  function alternarDetalle() { detalleAbierto = !detalleAbierto; pintarConformes(); }
+
+  /* ---- Botón flotante inteligente ---- */
+  const fab = document.getElementById('fab');
+  let fabDir = null, fabTimer = null, ultimoY = window.scrollY;
+  const FLECHA = { up:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+                   down:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M6 13l6 6 6-6"/></svg>' };
+  function tecladoAbierto() {
+    const a = document.activeElement;
+    return a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.type !== 'file';
+  }
+  window.addEventListener('scroll', () => {
+    const y = window.scrollY, max = document.documentElement.scrollHeight - window.innerHeight;
+    const dir = y > ultimoY ? 'down' : y < ultimoY ? 'up' : fabDir;
+    ultimoY = y;
+    const cercaArriba = y < 150, cercaAbajo = y > max - 150;
+    if (max < 300 || tecladoAbierto() || (dir === 'up' && cercaArriba) || (dir === 'down' && cercaAbajo)) {
+      fab.classList.remove('visible'); return;
+    }
+    if (dir !== fabDir) { fabDir = dir; fab.innerHTML = FLECHA[dir]; fab.setAttribute('aria-label', dir === 'up' ? 'Ir arriba' : 'Ir abajo'); }
+    fab.classList.add('visible');
+    clearTimeout(fabTimer);
+    fabTimer = setTimeout(() => fab.classList.remove('visible'), 1500);   // sin deslizar: se oculta
+  }, { passive: true });
+  function fabClick() {
+    fab.classList.remove('visible');
+    if (fabDir === 'up') return window.scrollTo({ top: 0, behavior: 'smooth' });
+    // Abajo: al Resultado si existe; si no, al botón Validar; si no, al final
+    const res = document.getElementById('secResultado'), val = document.getElementById('btnValidar');
+    const destino = !res.classList.contains('oculto') ? res
+      : !document.getElementById('secLeidos').classList.contains('oculto') ? val : null;
+    if (destino) {
+      const top = destino.getBoundingClientRect().top + window.scrollY - 70;
+      if (top > window.scrollY + 20) return window.scrollTo({ top, behavior: 'smooth' });
+    }
+    window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
   }
 
   function copiarReporte() {
