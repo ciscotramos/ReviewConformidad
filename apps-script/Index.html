@@ -4,8 +4,9 @@
 <base target="_top">
 <meta charset="utf-8">
 <style>
-  :root { --azul:#0B3C78; --amarillo:#F5B800; --granate:#7A1F2B; --fondo:#F6F5F0;
-          --ok:#1E8E3E; --falta:#C62828; --sobra:#E37400; --gris:#6B6B6B; }
+  /* Paleta B: azul petróleo, turquesa, amarillo, naranja y coral */
+  :root { --azul:#264653; --amarillo:#E9C46A; --granate:#2A9D8F; --fondo:#F6F4EE;
+          --ok:#2A9D8F; --falta:#E76F51; --sobra:#F4A261; --noing:#264653; --singuia:#C9A227; --gris:#5F6B70; }
   * { box-sizing:border-box; }
   body { margin:0; font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
          background:var(--fondo); color:#1d1d1d; }
@@ -33,17 +34,28 @@
   th { font-size:12px; color:var(--gris); }
   td input[type=text], td input[type=number] { padding:10px; font-size:16px; height:44px; }
   td .x { margin-top:4px; }
-  .ean-mal input { border-color:var(--falta); background:#FDECEC; }
+  .ean-mal input { border-color:var(--falta); background:#FDEEE9; }
   .x { background:none; color:var(--falta); width:auto; padding:4px 8px; font-size:18px; }
-  .chips { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
-  .chip { padding:6px 10px; border-radius:20px; font-size:13px; font-weight:700; color:#fff; }
-  .OK{background:var(--ok)} .FALTA{background:var(--falta)} .SOBRA{background:var(--sobra)}
-  .NO_INGRESADO{background:var(--granate)} .NO_FACTURADO{background:var(--gris)}
-  .item { border-left:5px solid; padding:8px 10px; margin-bottom:8px; background:#fafafa; border-radius:6px; }
-  .item b { display:block; }
-  .item span { font-size:13px; color:var(--gris); }
-  .veredicto { font-size:18px; font-weight:800; padding:12px; border-radius:10px; text-align:center;
-               margin-bottom:12px; color:#fff; }
+  .ico { width:18px; height:18px; flex:none; }
+  .veredicto { display:flex; align-items:center; gap:8px; font-size:16px; font-weight:800; padding:11px 12px;
+               border-radius:10px; margin:6px 0 10px; color:#fff; }
+  .veredicto small { margin-left:auto; font-size:12px; font-weight:600; opacity:.92; white-space:nowrap; }
+  .filtros { display:flex; background:#EEF0EF; border-radius:12px; padding:3px; gap:2px; margin-bottom:6px; }
+  .filtros button { flex:1; width:auto; border:0; background:transparent; border-radius:9px; padding:8px 0;
+                    font-size:14px; font-weight:800; display:flex; align-items:center; justify-content:center; gap:4px; }
+  .filtros button.on { background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.15); }
+  .filtros button:disabled { opacity:.35; }
+  .filtro-cap { font-size:12px; color:var(--gris); margin:0 0 10px 2px; }
+  .filtro-cap a { color:var(--granate); font-weight:700; }
+  .item { display:flex; gap:10px; align-items:flex-start; padding:8px 9px; border-radius:10px;
+          background:#FAFAF8; border:1px solid #eee; margin-bottom:7px; }
+  .item .circ { width:30px; height:30px; border-radius:50%; display:flex; align-items:center;
+                justify-content:center; color:#fff; flex:none; }
+  .item .circ .ico { width:17px; height:17px; }
+  .item .txt { min-width:0; flex:1; }
+  .item b { display:block; font-size:14px; }
+  .item span { display:block; font-size:12px; color:var(--gris); margin-top:2px; }
+  .item .dif { font-weight:800; font-size:15px; white-space:nowrap; }
   .oculto { display:none !important; }
   .spinner { display:inline-block; width:18px; height:18px; border:3px solid rgba(255,255,255,.35);
              border-top-color:#fff; border-radius:50%; animation:gira .8s linear infinite;
@@ -60,8 +72,8 @@
             border:2px solid #ccc; border-radius:12px; }
   .alerta { margin-top:10px; padding:10px 12px; border-radius:10px; background:#FFF4E5;
             border:2px solid var(--sobra); font-size:14px; }
-  .cuadre.ok { margin-top:10px; padding:10px 12px; border-radius:10px; background:#E8F5E9;
-               border:2px solid var(--ok); font-size:14px; font-weight:600; color:#1B5E20; }
+  .cuadre.ok { margin-top:10px; padding:10px 12px; border-radius:10px; background:#E6F4F2;
+               border:2px solid var(--ok); font-size:14px; font-weight:600; color:#1D6E64; }
   .alerta b { display:block; color:#8A4B00; margin-bottom:4px; }
   .alerta span { display:block; margin-top:3px; }
   .aviso { font-size:13px; color:var(--gris); }
@@ -133,7 +145,9 @@
   <section class="card oculto" id="secResultado">
     <div class="paso">Resultado</div>
     <div id="veredicto" class="veredicto"></div>
-    <div class="chips" id="chips"></div>
+    <div id="sinRegistro"></div>
+    <div class="filtros" id="filtros"></div>
+    <div class="filtro-cap" id="filtroCap"></div>
     <div id="detalle"></div>
     <div class="fila-btn">
       <button class="sec" onclick="copiarReporte()">Copiar reporte</button>
@@ -150,6 +164,20 @@
 
   const ETQ = { OK:'Conforme', FALTA:'Falta cantidad', SOBRA:'Ingresó de más',
                 NO_INGRESADO:'No ingresado', NO_FACTURADO:'En la conformidad pero no en las guías' };
+  const ETQ_CORTA = { OBS:'observaciones', OK:'conformes', FALTA:'con faltante', SOBRA:'ingresados de más',
+                      NO_INGRESADO:'no ingresados', NO_FACTURADO:'que no están en las guías' };
+  // Íconos (trazo simple, heredan el color del texto)
+  const SVG = {
+    OBS:'<path d="M5 7h14M5 12h14M5 17h9"/>',
+    OK:'<circle cx="12" cy="12" r="9.5"/><path d="M7.5 12.3l3 3 6-6.3"/>',
+    FALTA:'<path d="M12 4v15M6 13l6 6 6-6"/>',
+    SOBRA:'<path d="M12 20V5M6 11l6-6 6 6"/>',
+    NO_INGRESADO:'<circle cx="12" cy="12" r="9.5"/><path d="M5.5 5.5l13 13"/>',
+    NO_FACTURADO:'<path d="M14 3H6.5A1.5 1.5 0 0 0 5 4.5v15A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3v5h5M12 11v5M9.5 13.5h5"/>',
+    ALERTA:'<path d="M12 3.5L2.5 20h19z"/><path d="M12 10v4.5M12 17.5v.01"/>'
+  };
+  const ico = k => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${SVG[k]}</svg>`;
+  let filtro = 'OBS';
 
   let ordenes = [];
   const inpFecha = document.getElementById('fecha');
@@ -362,22 +390,45 @@
     const r = ultimo;
     document.getElementById('secResultado').classList.remove('oculto');
     const ver = document.getElementById('veredicto');
-    ver.textContent = r.conforme ? '✔ TODO CONFORME' : '⚠ HAY OBSERVACIONES';
+    ver.innerHTML = (r.conforme ? ico('OK') + 'TODO CONFORME' : ico('ALERTA') + 'HAY OBSERVACIONES') +
+      `<small>OC ${esc(selOc.value)}</small>`;
     ver.style.background = r.conforme ? 'var(--ok)' : 'var(--falta)';
-    document.getElementById('chips').innerHTML = Object.entries(r.resumen)
-      .filter(([, n]) => n).map(([k, n]) => `<span class="chip ${k}">${ETQ[k]}: ${n}</span>`).join('');
-    let html = r.filas.filter(f => f.estado !== 'OK').map(f => `
-      <div class="item" style="border-color:${color(f.estado)}">
-        <b>${esc(f.desc)}</b>
-        <span>${ETQ[f.estado]} · Guías: ${f.esperado} · Recibido PV: ${f.leido}${f.enviadoPV != null && f.enviadoPV !== f.leido ? ' (pedido tienda ' + f.enviadoPV + ')' : ''}
-          · Dif.: ${f.diferencia > 0 ? '+' : ''}${f.diferencia}<br>EAN ${f.ean}${f.cod ? ' · Cód. ' + f.cod : ''}</span>
-      </div>`).join('');
-    if (r.sinEan.length) html = `<div class="alerta"><b>⚠ Entregado pero NO registrado en Productos (${r.sinEan.length})</b>
-      <span>Estos productos salieron en la guía, pero no tienen código de barras registrado y no se pudieron comparar. Verifícalos a mano en la conformidad:</span>` +
-      r.sinEan.map(s => `<span>• Cód. ${esc(s.cod)} — ${esc(s.desc)} — entregado: ${s.cantidad} ${esc(s.unidad)} (guía ${esc(s.guia)})</span>`).join('') +
-      `</div>` + html;
-    document.getElementById('detalle').innerHTML = html;
+    document.getElementById('sinRegistro').innerHTML = r.sinEan.length
+      ? `<div class="alerta" style="margin:0 0 10px"><b>⚠ Entregado pero NO registrado en Productos (${r.sinEan.length})</b>
+         <span>Salieron en la guía pero no tienen código de barras registrado. Verifícalos a mano:</span>` +
+        r.sinEan.map(s => `<span>• Cód. ${esc(s.cod)} — ${esc(s.desc)} — entregado: ${s.cantidad} ${esc(s.unidad)} (guía ${esc(s.guia)})</span>`).join('') +
+        `</div>` : '';
+    const nObs = r.filas.filter(f => f.estado !== 'OK').length;
+    filtro = nObs ? 'OBS' : 'OK';
+    pintarFiltro();
     document.getElementById('secResultado').scrollIntoView({ behavior: 'smooth' });
+  }
+
+  /* Barra segmentada: ícono + número; al tocar filtra la lista. */
+  function pintarFiltro() {
+    const r = ultimo;
+    const cuenta = { OBS: r.filas.filter(f => f.estado !== 'OK').length };
+    ['NO_INGRESADO', 'FALTA', 'SOBRA', 'NO_FACTURADO', 'OK'].forEach(k => cuenta[k] = r.resumen[k] || 0);
+    document.getElementById('filtros').innerHTML = ['OBS', 'NO_INGRESADO', 'FALTA', 'SOBRA', 'NO_FACTURADO', 'OK']
+      .map(k => `<button class="${filtro === k ? 'on' : ''}" ${cuenta[k] ? '' : 'disabled'}
+          style="color:${k === 'OBS' ? 'var(--azul)' : color(k)}" title="${k === 'OBS' ? 'Todas las observaciones' : ETQ[k]}"
+          onclick="filtro='${k}'; pintarFiltro()">${ico(k)}${cuenta[k]}</button>`).join('');
+    const lista = r.filas.filter(f => filtro === 'OBS' ? f.estado !== 'OK' : f.estado === filtro);
+    document.getElementById('filtroCap').innerHTML = `Mostrando <b>${lista.length} ${ETQ_CORTA[filtro]}</b>` +
+      (filtro === 'OBS' ? ' · toca un ícono para filtrar' : ` · <a href="#" onclick="filtro='OBS';pintarFiltro();return false">ver todas</a>`);
+    document.getElementById('detalle').innerHTML = lista.map(f => {
+      const dif = f.diferencia > 0 ? '+' + f.diferencia : f.diferencia < 0 ? '−' + Math.abs(f.diferencia) : '0';
+      const linea = f.estado === 'NO_FACTURADO'
+        ? `No está en las guías · Recibido ${f.leido}`
+        : `${ETQ[f.estado]} · Guía ${f.esperado} · Recibido ${f.leido}` +
+          (f.enviadoPV != null && f.enviadoPV !== f.leido ? ` · Pedido ${f.enviadoPV}` : '');
+      return `<div class="item">
+        <div class="circ" style="background:${color(f.estado)}">${ico(f.estado)}</div>
+        <div class="txt"><b>${esc(f.desc)}</b><span>${linea}</span>
+          <span>EAN ${esc(f.ean)}${f.cod ? ' · Cód. ' + esc(f.cod) : ''}</span></div>
+        ${f.estado === 'OK' ? '' : `<div class="dif" style="color:${color(f.estado)}">${dif}</div>`}
+      </div>`;
+    }).join('');
   }
 
   function copiarReporte() {
@@ -420,7 +471,7 @@
     return (10 - s % 10) % 10 === c;
   }
   function color(e) { return { FALTA:'var(--falta)', SOBRA:'var(--sobra)',
-    NO_INGRESADO:'var(--granate)', NO_FACTURADO:'var(--gris)' }[e] || 'var(--ok)'; }
+    NO_INGRESADO:'var(--noing)', NO_FACTURADO:'var(--singuia)' }[e] || 'var(--ok)'; }
   function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
   function err(e) {
     const m = (e && e.message) || String(e);
