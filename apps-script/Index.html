@@ -410,7 +410,8 @@
         r.lineas.forEach(l => leidos.push(Object.assign(l, { foto: i + 1 })));
         if (!r.lineas.length) { errores.push(`Foto ${i + 1}: no se encontraron productos.`); pasos[i].st = 'err'; }
         else pasos[i].st = 'ok';
-        pasos[i].t = `Foto ${i + 1} leída: ${r.lineas.length} ${r.lineas.length === 1 ? 'línea' : 'líneas'}`;
+        pasos[i].t = `Foto ${i + 1} leída: ${r.lineas.length} ${r.lineas.length === 1 ? 'línea' : 'líneas'}` +
+          (r.fuente ? ` <span style="color:#8A949A">(${esc(r.fuente)})</span>` : '');
       } catch (e) {
         if (/PIN_/.test(e.message)) return err(e);
         errores.push(`Foto ${i + 1}: ${e.message}`); pasos[i].st = 'err'; pasos[i].t = `Foto ${i + 1}: no se pudo leer`;

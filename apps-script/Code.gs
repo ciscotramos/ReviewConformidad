@@ -10,10 +10,10 @@
  *  - XML_Procesados: control de qué XML del Drive ya se leyeron
  *
  * Propiedades del script (Configuración del proyecto > Propiedades):
- *  - CLAUDE_API_KEY (IA principal, se saca en platform.claude.com)
+ *  - IA_ORDEN       (opcional, por defecto "drive,gemini,claude": primero OCR gratis de Drive)
+ *  - CLAUDE_API_KEY (opcional, IA de pago, se saca en platform.claude.com)
  *  - CLAUDE_MODEL   (opcional, por defecto claude-haiku-5-5; más preciso: claude-sonnet-5-5)
- *  - IA_ORDEN       (opcional, por defecto "claude,gemini")
- *  - GEMINI_API_KEY (IA de respaldo, se saca en aistudio.google.com)
+ *  - GEMINI_API_KEY (IA de respaldo gratuita, se saca en aistudio.google.com)
  *  - XML_FOLDER_ID  (opcional, ya viene puesta la carpeta XML de Francisco)
  *  - GEMINI_MODEL   (opcional, por defecto gemini-2.5-flash)
  *  - GEMINI_MODEL_RESPALDO (opcional, modelo que se usa si el principal está saturado)
@@ -317,8 +317,9 @@ function leerFoto(base64, mime, pin) {
     'Devuelve solo JSON: {"pagina":1,"total_env":null,"total_rcb":null,"lineas":[{"oc":"14863524",' +
     '"ean":"7750182001199","descripcion":"SAN LUIS AGUA CON GAS BT 625 ML","un_env":15,"un_rcb":15,"dif":0}]}';
 
-  // Orden de las IA: primero Claude, si falla (sin saldo, saturada, sin clave) pasa a Gemini.
-  const texto = leerConIA_(props, prompt, base64, mime || 'image/jpeg');
+  // Orden de lectura: OCR de Drive (gratis) -> Gemini -> Claude (propiedad IA_ORDEN).
+  const lectura = leerConIA_(props, prompt, base64, mime || 'image/jpeg');
+  const texto = lectura.texto;
   let datos = {};
   try { datos = JSON.parse(extraerJson_(texto)) || {}; } catch (e) { datos = {}; }
   const lineas = Array.isArray(datos) ? datos : (datos.lineas || []);
@@ -347,26 +348,36 @@ function leerFoto(base64, mime, pin) {
       conocido: !!p
     };
   });
-  return { pagina: datos.pagina || null, ocs, lineas: salida.filter(l => l.ean || l.descripcionFoto),
+  return { pagina: datos.pagina || null, ocs, fuente: lectura.fuente, lineas: salida.filter(l => l.ean || l.descripcionFoto),
     totalRcb: num(datos.total_rcb), totalEnv: num(datos.total_env) };
 }
 
 /* ---------- Proveedores de IA ---------- */
 
 /**
- * Prueba las IA en orden (propiedad IA_ORDEN, por defecto "claude,gemini") y devuelve
- * el texto de la primera que responda. Las que no tengan clave configurada se saltan.
+ * Prueba los lectores en orden (propiedad IA_ORDEN, por defecto "drive,gemini,claude") y devuelve
+ * { texto (JSON), fuente } del primero que responda bien. Las IA sin clave configurada se saltan.
+ * El OCR de Drive solo se acepta si al menos el 80 % de las filas cuadran (Rcb − Env = Dif);
+ * si no, pasa a la siguiente opción.
  */
 function leerConIA_(props, prompt, base64, mime) {
-  const orden = (props.getProperty('IA_ORDEN') || 'claude,gemini').toLowerCase().split(',').map(s => s.trim());
+  const orden = (props.getProperty('IA_ORDEN') || 'drive,gemini,claude').toLowerCase().split(',').map(s => s.trim());
   const errores = [];
   for (const ia of orden) {
     try {
+      if (ia === 'drive') {
+        const datos = parsearOcrConformidad_(ocrDrive_(base64, mime));
+        const calidad = calidadOcr_(datos);
+        if (!datos.lineas.length || calidad < 0.8) {
+          throw new Error('OCR de Drive no logró leer bien la tabla (' + datos.lineas.length + ' filas, ' + Math.round(calidad * 100) + ' % cuadran).');
+        }
+        return { texto: JSON.stringify(datos), fuente: 'OCR' };
+      }
       if (ia === 'claude') {
         const key = props.getProperty('CLAUDE_API_KEY');
         if (!key) continue;
         const modelo = props.getProperty('CLAUDE_MODEL') || 'claude-haiku-5-5';
-        return llamarClaude_(key, modelo, prompt, base64, mime);
+        return { texto: llamarClaude_(key, modelo, prompt, base64, mime), fuente: 'Claude' };
       }
       if (ia === 'gemini') {
         const key = props.getProperty('GEMINI_API_KEY');
@@ -378,14 +389,14 @@ function leerConIA_(props, prompt, base64, mime) {
           generationConfig: { temperature: 0, responseMimeType: 'application/json' }
         };
         const json = llamarGemini_(key, [modelo, respaldo], cuerpo);
-        return (((json.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '{}';
+        return { texto: (((json.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '{}', fuente: 'Gemini' };
       }
     } catch (e) {
       console.warn('IA ' + ia + ' falló: ' + e.message);
       errores.push(e.message);
     }
   }
-  if (!errores.length) throw new Error('No hay ninguna IA configurada. Agrega CLAUDE_API_KEY o GEMINI_API_KEY en las propiedades del script.');
+  if (!errores.length) throw new Error('No hay ninguna IA configurada. Agrega GEMINI_API_KEY o CLAUDE_API_KEY en las propiedades del script.');
   throw new Error(errores[errores.length - 1]);
 }
 
@@ -428,6 +439,146 @@ function llamarClaude_(key, modelo, prompt, base64, mime) {
   if (ultimo === 429) throw new Error('Claude: se alcanzó el límite de consultas.');
   throw new Error('Claude no respondió bien (' + ultimo + ').');
 }
+
+/* ---------- OCR de Google Drive (gratis) ---------- */
+
+/**
+ * Sube la foto a Drive convirtiéndola en documento de Google (Drive aplica OCR),
+ * exporta el texto y borra el documento temporal.
+ */
+function ocrDrive_(base64, mime) {
+  const token = ScriptApp.getOAuthToken();
+  const limite = 'rc' + Date.now();
+  const meta = { name: 'ocr-conformidad-temporal', mimeType: 'application/vnd.google-apps.document' };
+  const cuerpo = Utilities.newBlob(
+      '--' + limite + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n' + JSON.stringify(meta) +
+      '\r\n--' + limite + '\r\nContent-Type: ' + mime + '\r\n\r\n').getBytes()
+    .concat(Utilities.base64Decode(base64))
+    .concat(Utilities.newBlob('\r\n--' + limite + '--').getBytes());
+  const sube = UrlFetchApp.fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&ocrLanguage=es&fields=id', {
+      method: 'post', contentType: 'multipart/related; boundary=' + limite, payload: cuerpo,
+      headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    });
+  if (sube.getResponseCode() !== 200) {
+    throw new Error('OCR de Drive no disponible (' + sube.getResponseCode() + '): ' + sube.getContentText().slice(0, 200));
+  }
+  const id = JSON.parse(sube.getContentText()).id;
+  try {
+    const txt = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + id + '/export?mimeType=text/plain', {
+      headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    });
+    if (txt.getResponseCode() !== 200) throw new Error('OCR de Drive: no se pudo leer el texto (' + txt.getResponseCode() + ').');
+    return txt.getContentText('UTF-8');
+  } finally {
+    UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + id, {
+      method: 'delete', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+    });
+  }
+}
+
+/* ---------- Lector de texto OCR (sin IA) ---------- */
+
+/**
+ * Convierte el texto del OCR de una conformidad SPSA en { pagina, total_rcb, total_env, lineas[] },
+ * igual que la respuesta de la IA. El OCR puede devolver la tabla por filas o por columnas,
+ * puede perder los signos negativos y los puntos decimales: aquí se tolera todo eso.
+ */
+function parsearOcrConformidad_(texto) {
+  const lineas = String(texto || '').split(/\r?\n/).map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const reEan = /(?:^|[^\d])(\d{12,13})(?!\d)/;
+  const reNum = /-?\d+[.,]\d{2}(?!\d)/g;
+  const num = s => Number(String(s).replace(',', '.'));
+
+  // OC: el número de 8 dígitos que empieza con 1 y más se repite
+  const cuentaOc = {};
+  (texto.match(/(?:^|\D)(1\d{7})(?!\d)/g) || []).forEach(m => { const o = m.replace(/\D/g, ''); cuentaOc[o] = (cuentaOc[o] || 0) + 1; });
+  const oc = Object.keys(cuentaOc).sort((a, b) => cuentaOc[b] - cuentaOc[a])[0] || '';
+
+  // Fila "Total:" (números en la misma línea o en la de antes/después; a veces sin punto: "100" = 1.00)
+  let totalEnv = null, totalRcb = null, idxTotal = lineas.findIndex(l => /^total\b/i.test(l));
+  if (idxTotal >= 0) {
+    for (const j of [idxTotal, idxTotal + 1, idxTotal - 1]) {
+      const l = lineas[j]; if (!l) continue;
+      let toks = (l.replace(/^total:?/i, '').match(/-?\d+(?:[.,]\d{2})?/g) || []);
+      toks = toks.map(t => /[.,]/.test(t) ? num(t) : (t.length >= 3 && /00$/.test(t) ? Number(t) / 100 : null));
+      if (toks.length >= 2 && toks[0] != null && toks[1] != null) { totalEnv = toks[0]; totalRcb = toks[1]; break; }
+    }
+  }
+  const finTabla = idxTotal >= 0 ? idxTotal - 1 : lineas.length;
+
+  // Códigos de barras en orden de aparición (sin repetir la misma línea)
+  const filasEan = [];
+  lineas.forEach((l, i) => {
+    if (i >= finTabla + 1 && idxTotal >= 0) return;
+    const m = l.match(reEan);
+    if (m && !/^ASN\d+$/i.test(l) && !/nro proveed|ruc/i.test(l)) filasEan.push({ i, ean: m[1], linea: l });
+  });
+  const N = filasEan.length;
+  if (!N) return { pagina: null, total_env: totalEnv, total_rcb: totalRcb, lineas: [] };
+
+  // ---- Intento 1: tabla por filas (código y cantidades en la misma línea) ----
+  const porFila = filasEan.map((f, k) => {
+    let resto = f.linea.slice(f.linea.indexOf(f.ean) + f.ean.length);
+    let nums = resto.match(reNum) || [];
+    // si faltan números, mirar las líneas siguientes hasta el próximo código
+    const hasta = k + 1 < N ? filasEan[k + 1].i : Math.min(f.i + 3, lineas.length);
+    for (let j = f.i + 1; nums.length < 3 && j < hasta; j++) nums = nums.concat(lineas[j].match(reNum) || []);
+    const desc = resto.split(reNum)[0].replace(/[^A-Za-zÑñÁÉÍÓÚ0-9 .\/+-]/g, '').trim();
+    return { ean: f.ean, desc, nums: nums.map(num) };
+  });
+  const filasOk = porFila.filter(r => r.nums.length >= 3).length;
+
+  let filas;
+  if (filasOk >= Math.ceil(N * 0.8)) {
+    filas = porFila.map(r => ({ ean: r.ean, descripcion: r.desc, env: r.nums[0], rcb: r.nums[1], dif: r.nums[2] }));
+  } else {
+    // ---- Intento 2: tabla por columnas (bloques de N números seguidos) ----
+    const bloques = []; let actual = [];
+    lineas.slice(0, idxTotal >= 0 ? idxTotal : lineas.length).forEach(l => {
+      if (/^-?\d+[.,]\d{2}$/.test(l)) actual.push(num(l));
+      else { if (actual.length) bloques.push(actual); actual = []; }
+    });
+    if (actual.length) bloques.push(actual);
+    let cols = bloques.filter(b => b.length === N);
+    if (cols.length < 3) {   // si los bloques vienen pegados, cortarlos de N en N
+      const todos = [].concat(...bloques);
+      cols = [];
+      for (let p = 0; p + N <= todos.length && cols.length < 3; p += N) cols.push(todos.slice(p, p + N));
+    }
+    // Descripciones: líneas con letras entre "Descrip" y el siguiente bloque, en orden
+    const iDesc = lineas.findIndex(l => /descrip/i.test(l));
+    const descs = [];
+    for (let j = iDesc + 1; iDesc >= 0 && j < lineas.length && descs.length < N; j++) {
+      const l = lineas[j];
+      if (/^-?\d+[.,]\d{2}$/.test(l) || /comprobante|observaciones|usuario|firma|un env|cod compa/i.test(l)) break;
+      if (/[A-Za-z]{3}/.test(l) && !reEan.test(l)) descs.push(l);
+    }
+    filas = filasEan.map((f, k) => ({
+      ean: f.ean, descripcion: descs[k] || '',
+      env: cols[0] ? cols[0][k] : null, rcb: cols[1] ? cols[1][k] : null, dif: cols[2] ? cols[2][k] : null
+    }));
+  }
+
+  // El OCR suele perder el signo menos: si |Rcb - Env| = |Dif|, el Dif correcto es Rcb - Env.
+  return {
+    pagina: null, total_env: totalEnv, total_rcb: totalRcb,
+    lineas: filas.map(f => {
+      let dif = f.dif;
+      if (f.env != null && f.rcb != null && dif != null && Math.abs(Math.abs(f.rcb - f.env) - Math.abs(dif)) < 0.001) dif = f.rcb - f.env;
+      return { oc, ean: f.ean, descripcion: f.descripcion, un_env: f.env, un_rcb: f.rcb, dif };
+    })
+  };
+}
+
+/** Qué tan confiable salió: proporción de filas donde Rcb − Env = Dif. */
+function calidadOcr_(datos) {
+  const l = datos.lineas || [];
+  if (!l.length) return 0;
+  return l.filter(x => x.un_env != null && x.un_rcb != null && x.dif != null &&
+    Math.abs((x.un_rcb - x.un_env) - x.dif) < 0.001).length / l.length;
+}
+
 
 /** Saca el JSON aunque la IA lo envuelva en ```json ... ``` o agregue texto alrededor. */
 function extraerJson_(texto) {
