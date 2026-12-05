@@ -374,6 +374,10 @@ function leerConIA_(props, prompt, base64, mime) {
           guardarFalloOcr_(base64, mime, textoOcr, motivo);
           throw new Error('no logró leer bien la tabla (' + motivo + ').');
         }
+        // La hoja dice "Total" pero no se pudo sacar su número: se guarda el texto para revisarlo
+        if (datos.total_rcb == null && /\btota[l1I]\b/i.test(textoOcr)) {
+          guardarFalloOcr_(base64, mime, textoOcr, 'sin número de Total (' + datos.lineas.length + ' filas leídas bien)');
+        }
         return { texto: JSON.stringify(datos), fuente: 'OCR' };
       }
       if (ia === 'claude') {
@@ -661,6 +665,18 @@ function parsearOcrConformidad_(texto) {
   const cuadra = t => t[0] != null && t[1] != null && t[2] != null && Math.abs(Math.abs(t[1] - t[0]) - Math.abs(t[2])) < 0.001;
   let mejor = candidatos[0], puntos = -1;
   candidatos.forEach(c => { const p = c.filter(cuadra).length; if (p > puntos) { puntos = p; mejor = c; } });
+
+  // e) "Total" está en la hoja pero sus números no se ubicaron: si la suma de Env y Rcb de las filas
+  //    aparece en el texto MÁS veces de las que usan las propias filas, esos números son la fila Total.
+  if (totalRcb == null && /\btota[l1I]\b/i.test(texto)) {
+    const ok = mejor.every(cuadra);
+    if (ok) {
+      const sEnv = mejor.reduce((a, t) => a + t[0], 0), sRcb = mejor.reduce((a, t) => a + t[1], 0);
+      const veces = x => v.filter(y => Math.abs(y - x) < 0.001).length;
+      const enFilas = x => mejor.reduce((a, t) => a + [t[0], t[1], t[2]].filter(y => Math.abs(y - x) < 0.001).length, 0);
+      if (veces(sRcb) > enFilas(sRcb) && veces(sEnv) > enFilas(sEnv)) { totalEnv = sEnv; totalRcb = sRcb; }
+    }
+  }
 
   // El OCR suele perder el signo menos: si |Rcb − Env| = |Dif|, el Dif correcto es Rcb − Env.
   return {
