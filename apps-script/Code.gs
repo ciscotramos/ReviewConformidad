@@ -418,9 +418,14 @@ function comparar(oc, fecha, leidos, pin) {
         unidad: String(r.UNIDAD || ''), guia: g });
       return;
     }
-    const cant = (Number(r.CANTIDAD) || 0) * p.factor;
-    if (!esperado[p.ean]) esperado[p.ean] = { ean: p.ean, cod, desc: p.desc, esperado: 0 };
-    esperado[p.ean].esperado += cant;
+    const bultos = Number(r.CANTIDAD) || 0;
+    const cant = bultos * p.factor;
+    if (!esperado[p.ean]) esperado[p.ean] = { ean: p.ean, cod, desc: p.desc, esperado: 0,
+      bultos: 0, factores: [], unidad: String(r.UNIDAD || '') };
+    const e = esperado[p.ean];
+    e.esperado += cant;
+    e.bultos += bultos;
+    if (e.factores.indexOf(p.factor) < 0) e.factores.push(p.factor);
   });
   if (!guias.length && !Object.keys(esperado).length && !sinEan.length) {
     throw new Error('La orden de compra ' + oc + ' no tiene guías cargadas.');
@@ -446,7 +451,9 @@ function comparar(oc, fecha, leidos, pin) {
     else estado = 'SOBRA';
     filas.push({ ean: e.ean, cod: e.cod, desc: e.desc, esperado: e.esperado,
       leido: r === undefined ? 0 : r, diferencia: (r || 0) - e.esperado, estado,
-      enviadoPV: enviadoPV[e.ean] === undefined ? null : enviadoPV[e.ean] });
+      enviadoPV: enviadoPV[e.ean] === undefined ? null : enviadoPV[e.ean],
+      // Detalle de la guía: bultos despachados y factor (si hay un solo factor)
+      bultos: e.bultos, factor: e.factores.length === 1 ? e.factores[0] : null, unidadGuia: e.unidad });
   });
   Object.keys(leido).forEach(ean => {
     if (esperado[ean]) return;
