@@ -70,7 +70,7 @@ class MainActivity : AppCompatActivity() {
 
         // Pantalla completa respetando la barra de estado y la de navegación.
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#0B3C78")) }
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.parseColor("#264653")) }
         webView = WebView(this)
         root.addView(webView, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
@@ -159,11 +159,11 @@ class MainActivity : AppCompatActivity() {
         <body style="font-family:sans-serif;background:#F6F5F0;display:flex;align-items:center;
                      justify-content:center;height:100vh;margin:0;text-align:center">
           <div style="padding:24px">
-            <h2 style="color:#0B3C78">Sin conexión</h2>
+            <h2 style="color:#264653">Sin conexión</h2>
             <p>Revisa tu internet e inténtalo de nuevo.</p>
             <button onclick="location.href='$APP_URL'"
               style="padding:14px 28px;font-size:16px;border:0;border-radius:10px;
-                     background:#0B3C78;color:#fff">Reintentar</button>
+                     background:#264653;color:#fff">Reintentar</button>
           </div>
         </body></html>
     """.trimIndent()
