@@ -582,6 +582,28 @@ function parsearOcrConformidad_(texto) {
         sig.forEach(j => lineasTotal.add(j));
       }
     }
+    if (totalEnv == null) {
+      // d) "Total" quedó lejos de sus números (el OCR lee la columna izquierda primero):
+      //    los totales son los números que vienen justo después de la última marca "P146REC01"
+      let ultMarca = -1;
+      lineas.forEach((l, i) => { if (/^P1\w{2}RE[CG]/i.test(l)) ultMarca = i; });
+      if (ultMarca >= 0) {
+        const sig = [];
+        for (let j = ultMarca + 1; j < lineas.length && j <= ultMarca + 8 && sig.length < 3; j++) {
+          if (esNumLinea(lineas[j])) sig.push(j);
+          else if (/^\d{1,3}$/.test(lineas[j]) || /^tota[l1I]\b/i.test(lineas[j])) continue;
+          else break;
+        }
+        if (sig.length >= 2) {
+          const v = sig.map(j => num(lineas[j].match(reNum)[0]));
+          // si viene la diferencia, debe cuadrar: |Rcb - Env| = |Dif|
+          if (v.length < 3 || Math.abs(Math.abs(v[1] - v[0]) - Math.abs(v[2])) < 0.001) {
+            totalEnv = v[0]; totalRcb = v[1];
+            sig.forEach(j => lineasTotal.add(j));
+          }
+        }
+      }
+    }
   }
 
   // ---- Códigos de barras y cantidades, en orden de aparición ----

@@ -76,7 +76,17 @@
                         padding:5px 9px; font-size:12.5px; font-weight:700; }
   .pasos-lectura .acc.suave { border-color:#CFD6D3; color:var(--gris); }
   .pasos-lectura .por-que { font-size:11.5px; color:#8A949A; padding:0 0 6px 24px; border:0; }
-  .fotos .mini { position:relative; }
+  .fotos .mini { position:relative; cursor:zoom-in; }
+  .visor { position:fixed; inset:0; z-index:50; background:#0E1A1F; display:flex; flex-direction:column; }
+  .visor-top { display:flex; align-items:center; justify-content:space-between; padding:10px 12px; color:#fff;
+               font-weight:700; font-size:15px; }
+  .visor-x { width:44px; height:44px; padding:0; border-radius:50%; background:rgba(255,255,255,.15);
+             color:#fff; font-size:22px; font-weight:700; display:flex; align-items:center; justify-content:center; }
+  .visor-cuerpo { flex:1; overflow:auto; display:flex; align-items:center; justify-content:center; -webkit-overflow-scrolling:touch; }
+  .visor-cuerpo img { max-width:100%; max-height:100%; object-fit:contain; cursor:zoom-in; }
+  .visor-cuerpo.zoom { display:block; }
+  .visor-cuerpo.zoom img { max-width:none; max-height:none; width:250%; cursor:zoom-out; }
+  .visor-pie { color:rgba(255,255,255,.6); font-size:12px; text-align:center; padding:8px 0 14px; }
   .fotos .mini span { position:absolute; left:0; right:0; bottom:3px; text-align:center; font-size:10px; font-weight:800;
                       color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.6); }
   .fotos .mini.mal img { border-color:var(--falta); opacity:.75; }
@@ -236,6 +246,14 @@
   </section>
 </main>
 
+<!-- Visor de foto a pantalla completa -->
+<div id="visor" class="visor oculto" onclick="if(event.target===this)cerrarFoto()">
+  <div class="visor-top"><span id="visorTit"></span>
+    <button class="visor-x" aria-label="Cerrar" onclick="cerrarFoto()">✕</button></div>
+  <div class="visor-cuerpo" id="visorCuerpo" onclick="if(event.target===this)cerrarFoto()"><img id="visorImg" alt="Foto de la conformidad" onclick="zoomFoto()"></div>
+  <div class="visor-pie">Toca la foto para acercar o alejar</div>
+</div>
+
 <!-- Botón flotante inteligente: ↓ al bajar, ↑ al subir; se oculta al dejar de deslizar -->
 <button id="fab" class="fab" aria-label="Desplazar" onclick="fabClick()"></button>
 
@@ -368,19 +386,21 @@
       const r = resultadosFotos[i];
       const cls = omitidas.has(i) ? 'omitida' : (r && fotoFallida(r)) ? 'mal' : f.nueva ? 'nueva' : '';
       const et = omitidas.has(i) ? `${i + 1} omitida` : (r && fotoFallida(r)) ? `${i + 1} ✕` : f.nueva ? `${i + 1} nueva` : `${i + 1}`;
-      return `<div class="mini ${cls}"><img src="${f.url}" title="Foto ${i + 1}"><span>${et}</span></div>`;
+      return `<div class="mini ${cls}" onclick="verFoto(${i})"><img src="${f.url}" title="Ver foto ${i + 1}"><span>${et}</span></div>`;
     }).join('');
-    document.getElementById('btnLeer').disabled = fotos.length === 0;
+    if (!leyendo) document.getElementById('btnLeer').disabled = fotos.length === 0;
   }
 
   /* Pone un círculo girando en el botón y lo bloquea; devuelve la función para restaurarlo. */
   function ocupado(btn, texto) {
-    const original = btn.innerHTML;
+    // Si el botón ya estaba girando, se guarda su texto real (no el del spinner)
+    if (!btn.dataset.original) btn.dataset.original = btn.innerHTML;
+    const original = btn.dataset.original;
     btn.disabled = true; btn.classList.add('cargando');
     btn.innerHTML = `<span class="spinner"></span>${texto}`;
     return {
       texto: t => { btn.innerHTML = `<span class="spinner"></span>${t}`; },
-      fin: () => { btn.disabled = false; btn.classList.remove('cargando'); btn.innerHTML = original; }
+      fin: () => { btn.disabled = false; btn.classList.remove('cargando'); btn.innerHTML = original; delete btn.dataset.original; }
     };
   }
 
@@ -404,6 +424,30 @@
       return `<div class="${s.st === 'pend' ? 'pend' : ''}">${mk}${s.t}${s.boton || ''}</div>` + (s.porQue ? `<div class="por-que">${s.porQue}</div>` : '');
     }).join('');
   }
+
+  /* ---- Visor de foto: pantalla completa sin salir de la página ---- */
+  function verFoto(i) {
+    const f = fotos[i]; if (!f) return;
+    document.getElementById('visorImg').src = f.url;
+    document.getElementById('visorTit').textContent = `Foto ${i + 1} de ${fotos.length}`;
+    document.getElementById('visorCuerpo').classList.remove('zoom');
+    document.getElementById('visor').classList.remove('oculto');
+    document.body.style.overflow = 'hidden';
+    fab.classList.remove('visible');
+    // El botón "atrás" del celular cierra la foto en vez de salir de la app
+    try { history.pushState({ visor: true }, ''); } catch (e) {}
+  }
+  function cerrarFoto(desdeAtras) {
+    const v = document.getElementById('visor');
+    if (v.classList.contains('oculto')) return;
+    v.classList.add('oculto');
+    document.body.style.overflow = '';
+    document.getElementById('visorImg').src = '';
+    if (!desdeAtras) { try { if (history.state && history.state.visor) history.back(); } catch (e) {} }
+  }
+  function zoomFoto() { document.getElementById('visorCuerpo').classList.toggle('zoom'); }
+  window.addEventListener('popstate', () => cerrarFoto(true));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') cerrarFoto(); });
 
   /* ---- Lectura de fotos: se puede volver a tomar solo la que falló ---- */
   var resultadosFotos = [];      // resultado de cada foto (por índice)
@@ -456,6 +500,7 @@
   }
 
   async function leerTodo() {
+    if (leyendo) return;          // evita un segundo toque mientras se procesa
     const bLeer = ocupado(document.getElementById('btnLeer'), 'Procesando…');
     const bFoto = document.getElementById('btnFoto'); bFoto.disabled = true;
     compactarPaso1(true);
