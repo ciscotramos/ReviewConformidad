@@ -366,10 +366,13 @@ function leerConIA_(props, prompt, base64, mime) {
   for (const ia of orden) {
     try {
       if (ia === 'drive') {
-        const datos = parsearOcrConformidad_(ocrDrive_(base64, mime));
+        const textoOcr = ocrDrive_(base64, mime);
+        const datos = parsearOcrConformidad_(textoOcr);
         const calidad = calidadOcr_(datos);
         if (!datos.lineas.length || calidad < 0.8) {
-          throw new Error('OCR de Drive no logró leer bien la tabla (' + datos.lineas.length + ' filas, ' + Math.round(calidad * 100) + ' % cuadran).');
+          const motivo = datos.lineas.length + ' filas, ' + Math.round(calidad * 100) + ' % cuadran';
+          guardarFalloOcr_(base64, mime, textoOcr, motivo);
+          throw new Error('no logró leer bien la tabla (' + motivo + ').');
         }
         return { texto: JSON.stringify(datos), fuente: 'OCR' };
       }
@@ -382,6 +385,9 @@ function leerConIA_(props, prompt, base64, mime) {
       if (ia === 'gemini') {
         const key = props.getProperty('GEMINI_API_KEY');
         if (!key) continue;
+        if (CacheService.getScriptCache().get('gemini_agotado')) {
+          throw new Error('Cuota gratuita diaria de Gemini agotada (se reinicia de madrugada).');
+        }
         const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
         const respaldo = props.getProperty('GEMINI_MODEL_RESPALDO') || 'gemini-2.5-flash';
         const cuerpo = {
@@ -443,6 +449,32 @@ function llamarClaude_(key, modelo, prompt, base64, mime) {
 }
 
 /* ---------- OCR de Google Drive (gratis) ---------- */
+
+/**
+ * Guarda la foto y el texto del OCR cuando la lectura falla, para poder ajustar el lector:
+ * hoja "OCR_Fallidos" del Sheet y carpeta "OCR fallidos" dentro de la carpeta de los XML.
+ */
+function guardarFalloOcr_(base64, mime, textoOcr, motivo) {
+  try {
+    const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
+    const padre = DriveApp.getFolderById(idCarpeta);
+    const sub = padre.getFoldersByName('OCR fallidos');
+    const carpeta = sub.hasNext() ? sub.next() : padre.createFolder('OCR fallidos');
+    const nombre = 'fallo_' + Utilities.formatDate(new Date(), 'America/Lima', 'yyyyMMdd_HHmmss') + '_' +
+      Math.floor(Math.random() * 1000) + (/png/.test(mime) ? '.png' : '.jpg');
+    const foto = carpeta.createFile(Utilities.newBlob(Utilities.base64Decode(base64), mime, nombre));
+    const ss = ss_();
+    let sh = ss.getSheetByName('OCR_Fallidos');
+    if (!sh) {
+      sh = ss.insertSheet('OCR_Fallidos');
+      sh.appendRow(['FECHA', 'MOTIVO', 'FOTO', 'FOTO_ID', 'TEXTO_OCR']);
+      sh.getRange(1, 1, 1, 5).setFontWeight('bold'); sh.setFrozenRows(1);
+    }
+    sh.appendRow([new Date(), motivo, nombre, foto.getId(), String(textoOcr || '').slice(0, 45000)]);
+  } catch (e) {
+    console.warn('No se pudo guardar el fallo del OCR: ' + e.message);
+  }
+}
 
 /**
  * No se ejecuta nunca. Solo existe para que Apps Script pida el permiso completo de Drive
@@ -638,7 +670,13 @@ function llamarGemini_(key, modelos, cuerpo) {
       const codigo = resp.getResponseCode();
       if (codigo === 200) return JSON.parse(resp.getContentText());
       ultimo = codigo;
-      console.warn('Gemini ' + modelo + ' respondió ' + codigo + ': ' + resp.getContentText().slice(0, 300));
+      const detalle = resp.getContentText();
+      console.warn('Gemini ' + modelo + ' respondió ' + codigo + ': ' + detalle.slice(0, 300));
+      // Cuota del día agotada: no sirve reintentar; se marca para saltar Gemini por 1 hora.
+      if (codigo === 429 && /per day|PerDay|RESOURCE_EXHAUSTED/i.test(detalle)) {
+        CacheService.getScriptCache().put('gemini_agotado', '1', 3600);
+        throw new Error('Se acabó la cuota gratuita diaria de Gemini (se reinicia de madrugada).');
+      }
       if ([429, 500, 503].indexOf(codigo) < 0) break;   // otro error: no sirve reintentar este modelo
       if (intento < esperas.length) Utilities.sleep(esperas[intento]);
     }

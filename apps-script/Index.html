@@ -400,24 +400,39 @@
     totalHoja = null;
     const pasos = fotos.map((_, i) => ({ t: `Foto ${i + 1}`, st: 'pend' }));
     pasos.push({ t: 'Comparar con las guías', st: 'pend' });
-    for (let i = 0; i < fotos.length; i++) {
-      pasos[i].st = 'run'; pintarPasos(pasos);
-      bLeer.texto(`Leyendo ${i + 1}/${fotos.length}…`);
-      try {
-        const r = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
-        r.ocs.forEach(o => { if (!ocsFoto.includes(o)) ocsFoto.push(o); });
-        if (r.totalRcb != null) totalHoja = r.totalRcb;
-        r.lineas.forEach(l => leidos.push(Object.assign(l, { foto: i + 1 })));
-        if (!r.lineas.length) { errores.push(`Foto ${i + 1}: no se encontraron productos.`); pasos[i].st = 'err'; }
-        else pasos[i].st = 'ok';
-        pasos[i].t = `Foto ${i + 1} leída: ${r.lineas.length} ${r.lineas.length === 1 ? 'línea' : 'líneas'}` +
-          (r.fuente ? ` <span style="color:#8A949A">(${esc(r.fuente)})</span>` : '');
-      } catch (e) {
-        if (/PIN_/.test(e.message)) return err(e);
-        errores.push(`Foto ${i + 1}: ${e.message}`); pasos[i].st = 'err'; pasos[i].t = `Foto ${i + 1}: no se pudo leer`;
+    // Se leen hasta 3 fotos a la vez; los resultados se juntan en el orden de las fotos.
+    const resultados = new Array(fotos.length);
+    let siguiente = 0, listas = 0, errPin = null;
+    async function trabajador() {
+      while (siguiente < fotos.length && !errPin) {
+        const i = siguiente++;
+        pasos[i].st = 'run'; pintarPasos(pasos);
+        try {
+          const r = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
+          resultados[i] = r;
+          pasos[i].st = r.lineas.length ? 'ok' : 'err';
+          pasos[i].t = `Foto ${i + 1} leída: ${r.lineas.length} ${r.lineas.length === 1 ? 'línea' : 'líneas'}` +
+            (r.fuente ? ` <span style="color:#8A949A">(${esc(r.fuente)})</span>` : '');
+        } catch (e) {
+          if (/PIN_/.test(e.message)) { errPin = e; return; }
+          resultados[i] = { error: e.message };
+          pasos[i].st = 'err'; pasos[i].t = `Foto ${i + 1}: no se pudo leer`;
+        }
+        listas++;
+        bLeer.texto(`Leyendo ${listas}/${fotos.length}…`);
+        pintarPasos(pasos);
       }
-      pintarPasos(pasos);
     }
+    await Promise.all([trabajador(), trabajador(), trabajador()]);
+    if (errPin) return err(errPin);
+    resultados.forEach((r, i) => {
+      if (!r) return;
+      if (r.error) { errores.push(`Foto ${i + 1}: ${r.error}`); return; }
+      r.ocs.forEach(o => { if (!ocsFoto.includes(o)) ocsFoto.push(o); });
+      if (r.totalRcb != null) totalHoja = r.totalRcb;
+      r.lineas.forEach(l => leidos.push(Object.assign(l, { foto: i + 1 })));
+      if (!r.lineas.length) errores.push(`Foto ${i + 1}: no se encontraron productos.`);
+    });
     ocsFotoUlt = ocsFoto;
     // ¿La conformidad corresponde a la OC elegida?
     const ajenas = ocsFoto.filter(o => o !== selOc.value);
