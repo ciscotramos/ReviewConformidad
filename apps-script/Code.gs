@@ -495,9 +495,12 @@ function ocrDrive_(base64, mime) {
  * puede perder los signos negativos y los puntos decimales: aquí se tolera todo eso.
  */
 function parsearOcrConformidad_(texto) {
-  const lineas = String(texto || '').split(/\r?\n/).map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  texto = String(texto || '').replace(/\\/g, '');
+  const lineas = texto.split(/\r?\n/).map(s => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
   const reEan = /(?:^|[^\d])(\d{12,13})(?!\d)/;
-  const reNum = /-?\d+[.,]\d{2}(?!\d)/g;
+  // Cantidad con 2 decimales; si el OCR pegó el LPNs ("60.001") se toma solo "60.00"
+  const reNum = /-?\d+[.,]\d{2}/g;
+  const esNumLinea = l => /^-?\d+[.,]\d{2}\d?$/.test(l);
   const num = s => Number(String(s).replace(',', '.'));
 
   // OC: el número de 8 dígitos que empieza con 1 y más se repite
@@ -507,7 +510,22 @@ function parsearOcrConformidad_(texto) {
 
   // Fila "Total:" (números en la misma línea o en la de antes/después; a veces sin punto: "100" = 1.00)
   let totalEnv = null, totalRcb = null, idxTotal = lineas.findIndex(l => /^total\b/i.test(l));
+  const lineasTotal = new Set();
   if (idxTotal >= 0) {
+    // Caso Drive: cada total en su línea, justo antes de "Total:" (Env, Rcb, Dif y LPNs)
+    const prev = [];
+    for (let j = idxTotal - 1; j >= 0 && prev.length < 4; j--) {
+      if (esNumLinea(lineas[j])) prev.unshift(j);
+      else if (/^\d{1,3}$/.test(lineas[j])) continue;       // LPNs suelto
+      else break;
+    }
+    if (prev.length >= 3) {
+      totalEnv = num(lineas[prev[prev.length - 3]].match(reNum)[0]);
+      totalRcb = num(lineas[prev[prev.length - 2]].match(reNum)[0]);
+      prev.slice(-3).forEach(j => lineasTotal.add(j));
+    }
+  }
+  if (idxTotal >= 0 && totalEnv == null) {
     for (const j of [idxTotal, idxTotal + 1, idxTotal - 1]) {
       const l = lineas[j]; if (!l) continue;
       let toks = (l.replace(/^total:?/i, '').match(/-?\d+(?:[.,]\d{2})?/g) || []);
@@ -532,9 +550,13 @@ function parsearOcrConformidad_(texto) {
     let resto = f.linea.slice(f.linea.indexOf(f.ean) + f.ean.length);
     let nums = resto.match(reNum) || [];
     // si faltan números, mirar las líneas siguientes hasta el próximo código
-    const hasta = k + 1 < N ? filasEan[k + 1].i : Math.min(f.i + 3, lineas.length);
-    for (let j = f.i + 1; nums.length < 3 && j < hasta; j++) nums = nums.concat(lineas[j].match(reNum) || []);
-    const desc = resto.split(reNum)[0].replace(/[^A-Za-zÑñÁÉÍÓÚ0-9 .\/+-]/g, '').trim();
+    const hasta = k + 1 < N ? filasEan[k + 1].i : (idxTotal >= 0 ? idxTotal : lineas.length);
+    for (let j = f.i + 1; nums.length < 3 && j < hasta; j++) {
+      if (lineasTotal.has(j)) break;
+      nums = nums.concat(lineas[j].match(reNum) || []);
+    }
+    let desc = resto.split(reNum)[0].replace(/[^A-Za-zÑñÁÉÍÓÚ0-9 .\/+-]/g, '').trim();
+    if (!desc && lineas[f.i + 1] && /[A-Za-z]{3}/.test(lineas[f.i + 1]) && !esNumLinea(lineas[f.i + 1])) desc = lineas[f.i + 1];
     return { ean: f.ean, desc, nums: nums.map(num) };
   });
   const filasOk = porFila.filter(r => r.nums.length >= 3).length;
@@ -545,8 +567,8 @@ function parsearOcrConformidad_(texto) {
   } else {
     // ---- Intento 2: tabla por columnas (bloques de N números seguidos) ----
     const bloques = []; let actual = [];
-    lineas.slice(0, idxTotal >= 0 ? idxTotal : lineas.length).forEach(l => {
-      if (/^-?\d+[.,]\d{2}$/.test(l)) actual.push(num(l));
+    lineas.slice(0, idxTotal >= 0 ? idxTotal : lineas.length).forEach((l, j) => {
+      if (esNumLinea(l) && !lineasTotal.has(j)) actual.push(num(l.match(reNum)[0]));
       else { if (actual.length) bloques.push(actual); actual = []; }
     });
     if (actual.length) bloques.push(actual);
@@ -561,7 +583,7 @@ function parsearOcrConformidad_(texto) {
     const descs = [];
     for (let j = iDesc + 1; iDesc >= 0 && j < lineas.length && descs.length < N; j++) {
       const l = lineas[j];
-      if (/^-?\d+[.,]\d{2}$/.test(l) || /comprobante|observaciones|usuario|firma|un env|cod compa/i.test(l)) break;
+      if (esNumLinea(l) || /comprobante|observaciones|usuario|firma|un env|cod compa/i.test(l)) break;
       if (/[A-Za-z]{3}/.test(l) && !reEan.test(l)) descs.push(l);
     }
     filas = filasEan.map((f, k) => ({
