@@ -403,7 +403,7 @@ function leerConIA_(props, prompt, base64, mime) {
       errores.push(nombre + ': ' + e.message);
     }
   }
-  if (!errores.length) throw new Error('No hay ninguna IA configurada. Agrega GEMINI_API_KEY o CLAUDE_API_KEY en las propiedades del script.');
+  if (!errores.length) throw new Error('No hay ningún lector configurado para las fotos. Agrega GEMINI_API_KEY o CLAUDE_API_KEY en las propiedades del script.');
   // Mostrar lo que pasó con cada lector, no solo el último
   throw new Error(errores.join(' | '));
 }
@@ -698,12 +698,12 @@ function llamarGemini_(key, modelos, cuerpo) {
     }
   }
   if (ultimo === 503 || ultimo === 500) {
-    throw new Error('Los servidores de la IA de Google están saturados en este momento. Espera un minuto y pulsa "Leer con IA" otra vez.');
+    throw new Error('Gemini está saturado en este momento. Espera un minuto y pulsa "Procesar fotos" otra vez.');
   }
   if (ultimo === 429) {
     throw new Error('Se alcanzó el límite de consultas del plan gratuito de Gemini. Espera un minuto e intenta de nuevo.');
   }
-  throw new Error('La IA no respondió bien (' + ultimo + '). Intenta de nuevo.');
+  throw new Error('Gemini no respondió bien (' + ultimo + '). Intenta de nuevo.');
 }
 
 /* ---------- Comparación ---------- */

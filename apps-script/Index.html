@@ -180,7 +180,7 @@
     <div class="fotos" id="miniaturas"></div>
     <div class="fila-btn">
       <button class="sec" id="btnFoto" disabled onclick="document.getElementById('camara').click()">📷 Agregar foto</button>
-      <button id="btnLeer" onclick="leerTodo()" disabled>Leer con IA</button>
+      <button id="btnLeer" onclick="leerTodo()" disabled>Procesar fotos</button>
     </div>
     <div class="estado" id="estadoLectura"></div>
     <div class="pasos-lectura" id="pasosLectura"></div>
@@ -198,7 +198,7 @@
     <div class="paso" style="display:flex;justify-content:space-between;align-items:center">Paso 3
       <a href="#" id="lnkOcultarIA" class="oculto" style="color:var(--granate);font-weight:700;text-transform:none;font-size:13px;text-decoration:none"
          onclick="alternarLecturaIA();return false">Ocultar ▴</a></div>
-    <h2>Revisa lo que leyó la IA</h2>
+    <h2>Revisa lo leído</h2>
     <div class="alerta oculto" id="avisoOcFoto"></div>
     <div id="avisoTotal" class="aviso" style="margin:8px 0"></div>
     <p class="aviso">Se compara la columna <b>Un Rcb</b> (lo que Plaza Vea recibió). Lo marcado en rojo
@@ -410,14 +410,14 @@
   let pasosLectura = [];
   var omitidas = new Set();      // fotos que el usuario decidió no usar
   var leyendo = false;
-  const fotoFallida = r => !!(r && (r.error || !r.lineas || !r.lineas.length));
+  const fotoFallida = r => !!(r && !r.leyendo && (r.error || !r.lineas || !r.lineas.length));
 
   function pasoFoto(i) {
     const r = resultadosFotos[i];
     if (omitidas.has(i)) return { t: `Foto ${i + 1}: omitida`, st: 'pend',
       boton: `<button class="acc suave" onclick="reemplazarFoto(${i})">📷 Volver a tomar</button>` };
     if (!r) return { t: `Foto ${i + 1}`, st: 'pend' };
-    if (r.leyendo) return { t: `Foto ${i + 1}: ${fotos[i].nueva ? 'leyendo la foto nueva…' : 'leyendo…'}`, st: 'run' };
+    if (r.leyendo) return { t: `Foto ${i + 1}: ${fotos[i].nueva ? 'procesando la foto nueva…' : 'procesando…'}`, st: 'run' };
     if (fotoFallida(r)) return { t: `Foto ${i + 1}: no se pudo leer`, st: 'err',
       boton: `<button class="acc" onclick="reemplazarFoto(${i})">📷 Volver a tomar</button>`,
       porQue: 'Salió borrosa, cortada o con sombra. Tómala de nuevo, solo esa.' };
@@ -447,7 +447,7 @@
           resultadosFotos[i] = { error: e.message };
         }
         listas++;
-        if (bLeer) bLeer.texto(`Leyendo ${listas}/${indices.length}…`);
+        if (bLeer) bLeer.texto(`Procesando ${listas}/${indices.length}…`);
         refrescarPasos();
       }
     }
@@ -456,7 +456,7 @@
   }
 
   async function leerTodo() {
-    const bLeer = ocupado(document.getElementById('btnLeer'), 'Leyendo…');
+    const bLeer = ocupado(document.getElementById('btnLeer'), 'Procesando…');
     const bFoto = document.getElementById('btnFoto'); bFoto.disabled = true;
     compactarPaso1(true);
     ['secLeidos', 'secResultado', 'barraIA'].forEach(id => document.getElementById(id).classList.add('oculto'));
@@ -577,7 +577,7 @@
     if (!autoValidado) { document.getElementById('lnkOcultarIA').classList.add('oculto'); return; }
     const n = leidos.length;
     document.getElementById('btnVerIA').innerHTML =
-      `<span>${lecturaAbierta ? 'Ocultar' : 'Ver'} lo que leyó la IA <span class="n">${n} ${n === 1 ? 'línea' : 'líneas'}</span></span><span>${lecturaAbierta ? '▴' : '▾'}</span>`;
+      `<span>${lecturaAbierta ? 'Ocultar' : 'Ver'} lo leído de la conformidad <span class="n">${n} ${n === 1 ? 'línea' : 'líneas'}</span></span><span>${lecturaAbierta ? '▴' : '▾'}</span>`;
     document.getElementById('notaVerificada').textContent = `✔ Lectura verificada: cuadra con el Total de la hoja (${totalHoja}).`;
     const sec = document.getElementById('secLeidos');
     if (lecturaAbierta) { verOtras = true; pintarLeidos(); } else sec.classList.add('oculto');
