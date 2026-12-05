@@ -63,6 +63,20 @@
   .fila-c .ex { display:none; padding:4px 0 0 16px; font-size:12px; }
   .fila-c.abierta { background:#F7FAF9; border-radius:8px; }
   .fila-c.abierta .ex { display:block; }
+  .oc-mini { display:flex; align-items:center; gap:8px; font-size:14px; }
+  .oc-mini .ck { width:24px; height:24px; border-radius:50%; background:var(--ok); color:#fff; flex:none;
+                 display:flex; align-items:center; justify-content:center; }
+  .oc-mini .ck .ico { width:15px; height:15px; }
+  .oc-mini a { margin-left:auto; color:var(--granate); font-weight:700; font-size:13px; text-decoration:none; }
+  .pasos-lectura div { display:flex; align-items:center; gap:8px; padding:3px 0; font-size:13px; color:#2B3439; }
+  .pasos-lectura .pend { color:#A3ABAF; }
+  .pasos-lectura .mk { width:16px; text-align:center; font-weight:900; color:var(--ok); }
+  .pasos-lectura .mk.err { color:var(--falta); }
+  .mini-sp { display:inline-block; width:14px; height:14px; border:2px solid #DDE3E1; border-top-color:var(--ok);
+             border-radius:50%; animation:gira .8s linear infinite; }
+  .ver-detalle.ia { border-style:dashed; }
+  .nota-ok { font-size:12px; color:#1D6E64; margin:2px 2px 4px; }
+  tr.fila-sin-problema.plegada { display:none; }
   .leyenda-c { font-size:11px; color:#8A949A; text-align:right; margin-top:4px; }
   .fab { position:fixed; right:14px; bottom:18px; width:44px; height:44px; border-radius:50%; padding:0;
          background:rgba(38,70,83,.9); color:#fff; font-size:20px; font-weight:900; z-index:20;
@@ -131,11 +145,15 @@
 <main id="app" class="oculto">
   <!-- Paso 1 -->
   <section class="card">
-    <div class="paso">Paso 1</div>
-    <h2>Orden de compra</h2>
-    <input type="date" id="fecha" style="width:100%;padding:11px;font-size:16px;border:1px solid #ccc;border-radius:10px;margin-bottom:10px">
-    <select id="doc"><option value="">Cargando órdenes…</option></select>
-    <div class="aviso" id="infoOc" style="margin-top:8px"></div>
+    <!-- Versión reducida a una línea, una vez que empieza la lectura -->
+    <div id="paso1Mini" class="oc-mini oculto"></div>
+    <div id="paso1Full">
+      <div class="paso">Paso 1</div>
+      <h2>Orden de compra</h2>
+      <input type="date" id="fecha" style="width:100%;padding:11px;font-size:16px;border:1px solid #ccc;border-radius:10px;margin-bottom:10px">
+      <select id="doc"><option value="">Cargando órdenes…</option></select>
+      <div class="aviso" id="infoOc" style="margin-top:8px"></div>
+    </div>
     <div class="alerta oculto" id="avisoSinReg"></div>
   </section>
 
@@ -152,6 +170,7 @@
       <button id="btnLeer" onclick="leerTodo()" disabled>Leer con IA</button>
     </div>
     <div class="estado" id="estadoLectura"></div>
+    <div class="pasos-lectura" id="pasosLectura"></div>
   </section>
 
   <!-- Paso 3 -->
@@ -162,10 +181,12 @@
     <div id="avisoTotal" class="aviso" style="margin:8px 0"></div>
     <p class="aviso">Se compara la columna <b>Un Rcb</b> (lo que Plaza Vea recibió). Lo marcado en rojo
       puede estar mal leído o repetido: corrígelo mirando la hoja antes de validar.</p>
+    <div class="aviso" id="capDudosas" style="margin-bottom:2px"></div>
     <table>
       <thead><tr><th>Código de barras</th><th style="width:80px">Un Rcb</th><th></th></tr></thead>
       <tbody id="tablaLeidos"></tbody>
     </table>
+    <button class="ver-detalle oculto" id="btnOtras" onclick="verOtras = !verOtras; pintarLeidos()"></button>
     <div class="fila-btn">
       <button class="sec" onclick="agregarLinea()">+ Línea</button>
       <button id="btnValidar" onclick="compararDoc()">Validar</button>
@@ -185,6 +206,8 @@
     </div>
     <button class="ver-detalle" id="btnDetalle" onclick="alternarDetalle()"></button>
     <div id="listaConformes" class="oculto"></div>
+    <button class="ver-detalle ia oculto" id="btnVerIA" onclick="abrirLecturaIA()"></button>
+    <div class="nota-ok oculto" id="notaVerificada"></div>
     <div class="fila-btn">
       <button class="sec" onclick="copiarReporte()">Copiar reporte</button>
       <button onclick="nuevaRevision()">Nueva revisión</button>
@@ -200,6 +223,9 @@
   let leidos = [];         // {ean, cantidad, eanValido, descripcion, foto}
   let ultimo = null;
   let totalHoja = null;   // "Total:" Un Rcb impreso en la última página
+  let verOtras = false;   // en revisión: mostrar también las líneas sin problemas
+  let autoValidado = false;
+  let ocsFotoUlt = [];
 
   const ETQ = { OK:'Conforme', FALTA:'Falta cantidad', SOBRA:'Ingresó de más',
                 NO_INGRESADO:'No ingresado', NO_FACTURADO:'En la conformidad pero no en las guías' };
@@ -333,25 +359,58 @@
     };
   }
 
+  /* Paso 1 reducido a una línea mientras se trabaja con la orden */
+  function compactarPaso1(si) {
+    const o = ordenes.find(x => x.oc === selOc.value);
+    const mini = document.getElementById('paso1Mini');
+    if (si && o) {
+      mini.innerHTML = `<span class="ck">${ico('OK')}</span>${D('OC', esc(o.oc))}${D('Guías', o.guias.length)}${fotos.length ? D('Fotos', fotos.length) : ''}
+        <a href="#" onclick="compactarPaso1(false);return false">Cambiar</a>`;
+    }
+    mini.classList.toggle('oculto', !(si && o));
+    document.getElementById('paso1Full').classList.toggle('oculto', !!(si && o));
+  }
+
+  /* Lista de avance: Foto 1 ✓, Foto 2 (girando), Foto 3, Comparar con las guías */
+  function pintarPasos(estados) {
+    document.getElementById('pasosLectura').innerHTML = estados.map(s => {
+      const mk = s.st === 'ok' ? '<span class="mk">✓</span>' : s.st === 'err' ? '<span class="mk err">✕</span>'
+               : s.st === 'run' ? '<span class="mk"><span class="mini-sp"></span></span>' : '<span class="mk pend">○</span>';
+      return `<div class="${s.st === 'pend' ? 'pend' : ''}">${mk}${s.t}</div>`;
+    }).join('');
+  }
+
   async function leerTodo() {
     const est = document.getElementById('estadoLectura');
     const bLeer = ocupado(document.getElementById('btnLeer'), 'Leyendo…');
     const bFoto = document.getElementById('btnFoto'); bFoto.disabled = true;
+    compactarPaso1(true);
+    ['secLeidos', 'secResultado'].forEach(id => document.getElementById(id).classList.add('oculto'));
+    est.textContent = '';
     try {
     leidos = [];
     const ocsFoto = [], errores = [];
     totalHoja = null;
+    const pasos = fotos.map((_, i) => ({ t: `Foto ${i + 1}`, st: 'pend' }));
+    pasos.push({ t: 'Comparar con las guías', st: 'pend' });
     for (let i = 0; i < fotos.length; i++) {
-      est.textContent = `Leyendo foto ${i + 1} de ${fotos.length}… (puede tardar unos segundos)`;
+      pasos[i].st = 'run'; pintarPasos(pasos);
       bLeer.texto(`Leyendo ${i + 1}/${fotos.length}…`);
       try {
         const r = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
         r.ocs.forEach(o => { if (!ocsFoto.includes(o)) ocsFoto.push(o); });
         if (r.totalRcb != null) totalHoja = r.totalRcb;
         r.lineas.forEach(l => leidos.push(Object.assign(l, { foto: i + 1 })));
-        if (!r.lineas.length) errores.push(`Foto ${i + 1}: no se encontraron productos.`);
-      } catch (e) { if (/PIN_/.test(e.message)) return err(e); errores.push(`Foto ${i + 1}: ${e.message}`); }
+        if (!r.lineas.length) { errores.push(`Foto ${i + 1}: no se encontraron productos.`); pasos[i].st = 'err'; }
+        else pasos[i].st = 'ok';
+        pasos[i].t = `Foto ${i + 1} leída: ${r.lineas.length} ${r.lineas.length === 1 ? 'línea' : 'líneas'}`;
+      } catch (e) {
+        if (/PIN_/.test(e.message)) return err(e);
+        errores.push(`Foto ${i + 1}: ${e.message}`); pasos[i].st = 'err'; pasos[i].t = `Foto ${i + 1}: no se pudo leer`;
+      }
+      pintarPasos(pasos);
     }
+    ocsFotoUlt = ocsFoto;
     // ¿La conformidad corresponde a la OC elegida?
     const ajenas = ocsFoto.filter(o => o !== selOc.value);
     const avOc = document.getElementById('avisoOcFoto');
@@ -361,11 +420,44 @@
         Revisa que sea la hoja correcta antes de validar.</span>`;
       avOc.classList.remove('oculto');
     } else avOc.classList.add('oculto');
-    est.innerHTML = `Se leyeron ${leidos.length} líneas.` + (errores.length ? '<br>⚠ ' + errores.map(esc).join('<br>⚠ ') : '');
-    pintarLeidos();
+    if (errores.length) est.innerHTML = '⚠ ' + errores.map(esc).join('<br>⚠ ');
+    compactarPaso1(true);   // actualiza la cantidad de fotos
+
+    // ¿Lectura limpia? Cuadra con el Total, sin líneas dudosas, sin errores y la OC coincide.
+    const limpia = leidos.length && !errores.length && !ajenas.length && cuadraTotal() && !leidos.some(lineaConProblema);
+    verOtras = false;
+    if (limpia) {
+      autoValidado = true;
+      pasos[pasos.length - 1].st = 'run'; pintarPasos(pasos);
+      await compararDoc(true);
+      pasos[pasos.length - 1].st = 'ok'; pintarPasos(pasos);
+    } else {
+      autoValidado = false;
+      pintarLeidos();
+      document.getElementById('secLeidos').scrollIntoView({ behavior: 'smooth' });
+    }
     } finally {
       bLeer.fin(); bFoto.disabled = !selOc.value;
     }
+  }
+
+  function cuentaEans() {
+    const c = {};
+    leidos.forEach(l => { const k = String(l.ean || ''); c[k] = (c[k] || 0) + 1; });
+    return c;
+  }
+  function lineaConProblema(l) {
+    return !eanOk(l.ean) || l.cantidad == null || l.dudosa || cuentaEans()[String(l.ean || '')] > 1;
+  }
+  function sumaLeida() { return leidos.reduce((a, l) => a + (Number(l.cantidad) || 0), 0); }
+  function cuadraTotal() { return totalHoja != null && Math.abs(sumaLeida() - totalHoja) < 0.001; }
+
+  /* Desde el resultado: abrir la lectura de la IA para revisarla o corregirla */
+  function abrirLecturaIA() {
+    verOtras = true;
+    document.getElementById('btnVerIA').classList.add('oculto');
+    pintarLeidos();
+    document.getElementById('secLeidos').scrollIntoView({ behavior: 'smooth' });
   }
 
   function pintarLeidos() {
@@ -387,15 +479,25 @@
       avT.className = 'aviso';
       avT.textContent = `Suma leída: ${suma} unidades recibidas. (No se vio la fila "Total:"; asegúrate de fotografiar la última página.)`;
     }
-    document.getElementById('tablaLeidos').innerHTML = leidos.map((l, i) => `
-      <tr class="${eanOk(l.ean) && cuenta[String(l.ean || '')] < 2 ? '' : 'ean-mal'}">
+    // Primero las líneas con problemas; las demás, plegadas
+    const conProb = [], sinProb = [];
+    leidos.forEach((l, i) => (lineaConProblema(l) ? conProb : sinProb).push(i));
+    const orden = conProb.concat(sinProb);
+    document.getElementById('capDudosas').textContent = conProb.length && sinProb.length
+      ? `Primero lo dudoso (${conProb.length})` : '';
+    const btnO = document.getElementById('btnOtras');
+    const plegar = conProb.length && !verOtras;
+    btnO.classList.toggle('oculto', !(conProb.length && sinProb.length));
+    btnO.innerHTML = `<span>${verOtras ? 'Ocultar' : 'Ver'} las otras líneas <span class="n">${sinProb.length} sin problemas</span></span><span>${verOtras ? '▴' : '▾'}</span>`;
+    document.getElementById('tablaLeidos').innerHTML = orden.map(i => { const l = leidos[i]; const prob = lineaConProblema(l); return `
+      <tr class="${eanOk(l.ean) && cuenta[String(l.ean || '')] < 2 ? '' : 'ean-mal'} ${prob ? '' : 'fila-sin-problema' + (plegar ? ' plegada' : '')}">
         <td><input type="text" inputmode="numeric" value="${l.ean || ''}"
               onchange="leidos[${i}].ean=this.value; pintarLeidos()">
             <div class="aviso"><div>${esc(l.descripcion || l.descripcionFoto || '')}</div>${l.foto ? D('Foto', l.foto) : ''}${l.enviado != null ? D('Pedido', l.enviado) : ''}${cuenta[String(l.ean || '')] > 1 ? '<b style="color:var(--falta)">REPETIDO</b>' : ''}</div></td>
         <td class="${l.cantidad == null || l.dudosa ? 'ean-mal' : ''}"><input type="number" inputmode="numeric"
               value="${l.cantidad ?? ''}" onchange="leidos[${i}].cantidad=Number(this.value); pintarLeidos()"></td>
         <td><button class="x" onclick="leidos.splice(${i},1); pintarLeidos()">✕</button></td>
-      </tr>`).join('');
+      </tr>`; }).join('');
   }
 
   /* Limpia todo y vuelve al paso 1 sin recargar (recargar deja en blanco el marco de Apps Script). */
@@ -407,19 +509,22 @@
     document.getElementById('tablaLeidos').innerHTML = '';
     document.getElementById('avisoTotal').textContent = '';
     document.getElementById('avisoTotal').className = 'aviso';
-    detalleAbierto = false;
+    detalleAbierto = false; autoValidado = false; verOtras = false;
     document.getElementById('listaConformes').classList.add('oculto');
+    document.getElementById('pasosLectura').innerHTML = '';
+    compactarPaso1(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     cargarOrdenes();   // vuelve a leer las órdenes (y XML nuevos del Drive)
   }
 
   function agregarLinea() { leidos.push({ ean: '', cantidad: null }); pintarLeidos(); }
 
-  async function compararDoc() {
+  async function compararDoc(auto) {
+    if (auto !== true) autoValidado = false;
     const oc = selOc.value;
     if (!oc) return alert('Primero elige la orden de compra.');
     const malos = leidos.filter(l => !eanOk(l.ean) || l.cantidad == null).length;
-    if (malos && !confirm(`Hay ${malos} línea(s) con código o cantidad dudosa. ¿Validar igual?`)) return;
+    if (auto !== true && malos && !confirm(`Hay ${malos} línea(s) con código o cantidad dudosa. ¿Validar igual?`)) return;
     const bVal = ocupado(document.getElementById('btnValidar'), 'Validando…');
     try {
       ultimo = await llamar('comparar', oc, inpFecha.value,
@@ -463,6 +568,15 @@
     // Conformes: lista compacta cerrada
     detalleAbierto = false;
     pintarConformes();
+
+    // Validación automática: la lectura queda plegada, con la nota de por qué no hubo que revisarla
+    const leidaOculta = document.getElementById('secLeidos').classList.contains('oculto');
+    const bIA = document.getElementById('btnVerIA');
+    bIA.classList.toggle('oculto', !leidaOculta);
+    bIA.innerHTML = `<span>Ver lo que leyó la IA <span class="n">${leidos.length} ${leidos.length === 1 ? 'línea' : 'líneas'}</span></span><span>▾</span>`;
+    const nota = document.getElementById('notaVerificada');
+    nota.classList.toggle('oculto', !autoValidado);
+    nota.textContent = `✔ Lectura verificada: cuadra con el Total de la hoja (${totalHoja}).`;
     document.getElementById('secResultado').scrollIntoView({ behavior: 'smooth' });
   }
 
