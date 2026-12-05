@@ -5,7 +5,7 @@ con cámara, galería, PIN recordado y botón atrás.
 
 - Paquete: `pe.rutasur.conformidad`
 - Android 10 o superior (minSdk 29), targetSdk 35
-- Ícono adaptable ya generado (tablilla con código de barras y check, paleta B)
+- Ícono adaptable ya generado (marco de escaneo amarillo con check, paleta B)
 - Nombre bajo el ícono: **Review** (se cambia en `app/src/main/res/values/strings.xml`)
 
 ## 1. Abrir
