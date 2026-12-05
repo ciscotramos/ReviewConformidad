@@ -427,7 +427,7 @@
       const dif = f.diferencia > 0 ? '+' + f.diferencia : f.diferencia < 0 ? '−' + Math.abs(f.diferencia) : '0';
       const linea = f.estado === 'NO_FACTURADO'
         ? `No está en las guías · Recibido ${f.leido}`
-        : `${ETQ[f.estado]} · Despachado ${f.esperado}${detalleGuia(f)} · Recibido PV ${f.leido}` +
+        : `${ETQ[f.estado]} · Guía ${f.esperado} · Recibido ${f.leido}` +
           (f.enviadoPV != null && f.enviadoPV !== f.leido ? ` · Pedido ${f.enviadoPV}` : '');
       return `<div class="item">
         <div class="circ" style="background:${color(f.estado)}">${ico(f.estado)}</div>
@@ -442,7 +442,7 @@
     const r = ultimo;
     let t = `*Conformidad Plaza Vea* — ${r.doc}\n${r.conforme ? 'TODO CONFORME' : 'CON OBSERVACIONES'}\n`;
     r.filas.filter(f => f.estado !== 'OK').forEach(f =>
-      t += `\n• ${f.desc}: ${ETQ[f.estado]} (despachado ${f.esperado}${detalleGuia(f)} / recibido PV ${f.leido})`);
+      t += `\n• ${f.desc}: ${ETQ[f.estado]} (guía ${f.esperado} / recibido ${f.leido})`);
     r.sinEan.forEach(s => t += `\n• ${s.desc} (cód. ${s.cod}): ENTREGADO ${s.cantidad} ${s.unidad}, NO REGISTRADO, revisar a mano`);
     copiarTexto(t);
   }
