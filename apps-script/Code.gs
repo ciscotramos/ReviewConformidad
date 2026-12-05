@@ -10,7 +10,10 @@
  *  - XML_Procesados: control de qué XML del Drive ya se leyeron
  *
  * Propiedades del script (Configuración del proyecto > Propiedades):
- *  - GEMINI_API_KEY (obligatoria, se saca en aistudio.google.com)
+ *  - CLAUDE_API_KEY (IA principal, se saca en platform.claude.com)
+ *  - CLAUDE_MODEL   (opcional, por defecto claude-haiku-5-5; más preciso: claude-sonnet-5-5)
+ *  - IA_ORDEN       (opcional, por defecto "claude,gemini")
+ *  - GEMINI_API_KEY (IA de respaldo, se saca en aistudio.google.com)
  *  - XML_FOLDER_ID  (opcional, ya viene puesta la carpeta XML de Francisco)
  *  - GEMINI_MODEL   (opcional, por defecto gemini-2.5-flash)
  *  - GEMINI_MODEL_RESPALDO (opcional, modelo que se usa si el principal está saturado)
@@ -292,9 +295,6 @@ function mapaProductos_() {
 function leerFoto(base64, mime, pin) {
   validarPin_(pin);
   const props = PropertiesService.getScriptProperties();
-  const key = props.getProperty('GEMINI_API_KEY');
-  if (!key) throw new Error('Falta configurar GEMINI_API_KEY en las propiedades del script.');
-  const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
 
   const prompt =
     'Esta es la foto de una página de la constancia de recepción (conformidad) de SPSA / ' +
@@ -317,20 +317,10 @@ function leerFoto(base64, mime, pin) {
     'Devuelve solo JSON: {"pagina":1,"total_env":null,"total_rcb":null,"lineas":[{"oc":"14863524",' +
     '"ean":"7750182001199","descripcion":"SAN LUIS AGUA CON GAS BT 625 ML","un_env":15,"un_rcb":15,"dif":0}]}';
 
-  const cuerpo = {
-    contents: [{ parts: [
-      { text: prompt },
-      { inline_data: { mime_type: mime || 'image/jpeg', data: base64 } }
-    ]}],
-    generationConfig: { temperature: 0, responseMimeType: 'application/json' }
-  };
-
-  const respaldo = props.getProperty('GEMINI_MODEL_RESPALDO') || 'gemini-2.5-flash';
-  const json = llamarGemini_(key, [modelo, respaldo], cuerpo);
-  const texto = (((json.candidates || [])[0] || {}).content || {}).parts
-    ?.map(p => p.text || '').join('') || '{}';
+  // Orden de las IA: primero Claude, si falla (sin saldo, saturada, sin clave) pasa a Gemini.
+  const texto = leerConIA_(props, prompt, base64, mime || 'image/jpeg');
   let datos = {};
-  try { datos = JSON.parse(texto) || {}; } catch (e) { datos = {}; }
+  try { datos = JSON.parse(extraerJson_(texto)) || {}; } catch (e) { datos = {}; }
   const lineas = Array.isArray(datos) ? datos : (datos.lineas || []);
   const num = v => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? null : Number(v);
 
@@ -359,6 +349,91 @@ function leerFoto(base64, mime, pin) {
   });
   return { pagina: datos.pagina || null, ocs, lineas: salida.filter(l => l.ean || l.descripcionFoto),
     totalRcb: num(datos.total_rcb), totalEnv: num(datos.total_env) };
+}
+
+/* ---------- Proveedores de IA ---------- */
+
+/**
+ * Prueba las IA en orden (propiedad IA_ORDEN, por defecto "claude,gemini") y devuelve
+ * el texto de la primera que responda. Las que no tengan clave configurada se saltan.
+ */
+function leerConIA_(props, prompt, base64, mime) {
+  const orden = (props.getProperty('IA_ORDEN') || 'claude,gemini').toLowerCase().split(',').map(s => s.trim());
+  const errores = [];
+  for (const ia of orden) {
+    try {
+      if (ia === 'claude') {
+        const key = props.getProperty('CLAUDE_API_KEY');
+        if (!key) continue;
+        const modelo = props.getProperty('CLAUDE_MODEL') || 'claude-haiku-5-5';
+        return llamarClaude_(key, modelo, prompt, base64, mime);
+      }
+      if (ia === 'gemini') {
+        const key = props.getProperty('GEMINI_API_KEY');
+        if (!key) continue;
+        const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
+        const respaldo = props.getProperty('GEMINI_MODEL_RESPALDO') || 'gemini-2.5-flash';
+        const cuerpo = {
+          contents: [{ parts: [{ text: prompt }, { inline_data: { mime_type: mime, data: base64 } }] }],
+          generationConfig: { temperature: 0, responseMimeType: 'application/json' }
+        };
+        const json = llamarGemini_(key, [modelo, respaldo], cuerpo);
+        return (((json.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '{}';
+      }
+    } catch (e) {
+      console.warn('IA ' + ia + ' falló: ' + e.message);
+      errores.push(e.message);
+    }
+  }
+  if (!errores.length) throw new Error('No hay ninguna IA configurada. Agrega CLAUDE_API_KEY o GEMINI_API_KEY en las propiedades del script.');
+  throw new Error(errores[errores.length - 1]);
+}
+
+/**
+ * Llama a Claude (API de Anthropic) con la foto. Reintenta si está saturado (529/500/429).
+ * Si no hay saldo o la clave es inválida, lanza error para pasar a la siguiente IA.
+ */
+function llamarClaude_(key, modelo, prompt, base64, mime) {
+  const cuerpo = {
+    model: modelo,
+    max_tokens: 8000,
+    temperature: 0,
+    messages: [{ role: 'user', content: [
+      { type: 'image', source: { type: 'base64', media_type: mime, data: base64 } },
+      { type: 'text', text: prompt + '\nResponde únicamente con el JSON, sin texto adicional ni bloques de código.' }
+    ]}]
+  };
+  const esperas = [2000, 5000, 10000];
+  let ultimo = '';
+  for (let intento = 0; intento <= esperas.length; intento++) {
+    const resp = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+      method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+      headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+      payload: JSON.stringify(cuerpo)
+    });
+    const codigo = resp.getResponseCode();
+    if (codigo === 200) {
+      const j = JSON.parse(resp.getContentText());
+      return (j.content || []).filter(b => b.type === 'text').map(b => b.text).join('');
+    }
+    ultimo = codigo;
+    const detalle = resp.getContentText().slice(0, 300);
+    console.warn('Claude ' + modelo + ' respondió ' + codigo + ': ' + detalle);
+    if (codigo === 400 && /credit|balance|saldo/i.test(detalle)) throw new Error('Claude sin saldo de créditos.');
+    if ([429, 500, 529].indexOf(codigo) < 0) break;
+    if (intento < esperas.length) Utilities.sleep(esperas[intento]);
+  }
+  if (ultimo === 401) throw new Error('La clave de Claude no es válida.');
+  if (ultimo === 529 || ultimo === 500) throw new Error('Claude está saturado en este momento.');
+  if (ultimo === 429) throw new Error('Claude: se alcanzó el límite de consultas.');
+  throw new Error('Claude no respondió bien (' + ultimo + ').');
+}
+
+/** Saca el JSON aunque la IA lo envuelva en ```json ... ``` o agregue texto alrededor. */
+function extraerJson_(texto) {
+  const t = String(texto || '').replace(/```(?:json)?/gi, '').trim();
+  const i = t.indexOf('{'), f = t.lastIndexOf('}');
+  return i >= 0 && f > i ? t.slice(i, f + 1) : '{}';
 }
 
 /**
@@ -500,7 +575,27 @@ function eanValido_(ean) {
 
 /* ---------- Prueba rápida de la clave de Gemini ---------- */
 
-/** Ejecutar a mano: confirma que la clave y el modelo responden. */
+/** Ejecutar a mano: confirma que Claude responde con su clave y modelo. */
+function probarClaude() {
+  const props = PropertiesService.getScriptProperties();
+  const key = props.getProperty('CLAUDE_API_KEY');
+  const modelo = props.getProperty('CLAUDE_MODEL') || 'claude-haiku-5-5';
+  if (!key) { Logger.log('❌ Falta CLAUDE_API_KEY en las propiedades del script.'); return; }
+  const resp = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+    payload: JSON.stringify({ model: modelo, max_tokens: 20, messages: [{ role: 'user', content: 'Responde solo: OK' }] })
+  });
+  const codigo = resp.getResponseCode();
+  if (codigo === 200) {
+    const j = JSON.parse(resp.getContentText());
+    Logger.log('✅ Claude responde con el modelo ' + modelo + ': ' + (j.content || []).map(b => b.text || '').join('').trim());
+  } else {
+    Logger.log('❌ Error ' + codigo + ' con el modelo ' + modelo + ':\n' + resp.getContentText().slice(0, 800));
+  }
+}
+
+/** Ejecutar a mano: confirma que la clave y el modelo de Gemini responden. */
 function probarGemini() {
   const props = PropertiesService.getScriptProperties();
   const key = props.getProperty('GEMINI_API_KEY');

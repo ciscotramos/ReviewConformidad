@@ -6,7 +6,7 @@ App web para que el transportista de **Ruta Sur S.A.C.** valide en tienda la con
 
 1. Los XML de las guías (SUNAT) se dejan en una carpeta de Google Drive. La app los lee sola: saca la orden de compra, la factura, la fecha de reparto (inicio de traslado) y los productos.
 2. El transportista elige la fecha y la **orden de compra**, y toma fotos de las páginas de la conformidad.
-3. La IA (Gemini) lee de cada fila el **Nro OC**, el **Cod Barra**, el **Un Env** (pedido de tienda) y el **Un Rcb** (unidades recibidas).
+3. La IA (Claude; Gemini como respaldo) lee de cada fila el **Nro OC**, el **Cod Barra**, el **Un Env** (pedido de tienda) y el **Un Rcb** (unidades recibidas).
 4. Se comparan las guías × **FACTOR** (unidades por paquete) contra **Un Rcb**, agrupando por código de barras, y se muestra:
    - **Conforme**, **Falta cantidad**, **Ingresó de más**, **No ingresado**.
    - **En la conformidad pero no en las guías**.
@@ -27,12 +27,15 @@ App web para que el transportista de **Ruta Sur S.A.C.** valide en tienda la con
 
 1. Crea un proyecto en script.google.com y pega `Code.gs` e `Index.html` (el nombre `Index` va con mayúscula).
 2. En **Configuración del proyecto → Propiedades del script**:
-   - `GEMINI_API_KEY`: clave de Google AI Studio.
+   - `CLAUDE_API_KEY`: clave de la API de Claude (platform.claude.com). IA principal.
+   - `CLAUDE_MODEL` (opcional): por defecto `claude-haiku-5-5`; más preciso: `claude-sonnet-5-5`.
+   - `GEMINI_API_KEY`: clave de Google AI Studio. IA de respaldo si Claude falla.
    - `GEMINI_MODEL`: por ejemplo `gemini-4-hydrogen`.
+   - `IA_ORDEN` (opcional): `claude,gemini` por defecto.
    - `APP_PIN`: PIN del transportista (si está vacío, la app no pide PIN).
    - `XML_FOLDER_ID` (opcional): ID de la carpeta de Drive con los XML.
    - `SHEET_ID`: se crea solo la primera vez.
-3. Ejecuta `setup`, luego `instalarLecturaAutomatica` (revisa la carpeta cada 30 minutos) y `probarGemini`.
+3. Ejecuta `setup`, luego `instalarLecturaAutomatica` (revisa la carpeta cada 30 minutos) y `probarClaude` / `probarGemini`.
 4. **Implementar → Nueva implementación → Aplicación web**: ejecutar como *Yo*, acceso *Cualquier usuario*.
 5. Copia la URL `/exec` y ponla en `index.html` (en lugar de `URL_DE_LA_APP_WEB`).
 
