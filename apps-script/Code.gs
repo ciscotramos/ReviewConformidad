@@ -13,6 +13,7 @@
  *  - GEMINI_API_KEY (obligatoria, se saca en aistudio.google.com)
  *  - XML_FOLDER_ID  (opcional, ya viene puesta la carpeta XML de Francisco)
  *  - GEMINI_MODEL   (opcional, por defecto gemini-2.5-flash)
+ *  - GEMINI_MODEL_RESPALDO (opcional, modelo que se usa si el principal está saturado)
  *  - APP_PIN        (recomendado, PIN de acceso del transportista; vacío = sin PIN)
  *  - SHEET_ID       (opcional, si el script no está dentro del Sheet)
  */
@@ -324,17 +325,8 @@ function leerFoto(base64, mime, pin) {
     generationConfig: { temperature: 0, responseMimeType: 'application/json' }
   };
 
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
-    modelo + ':generateContent?key=' + encodeURIComponent(key);
-  const resp = UrlFetchApp.fetch(url, {
-    method: 'post', contentType: 'application/json',
-    payload: JSON.stringify(cuerpo), muteHttpExceptions: true
-  });
-  if (resp.getResponseCode() !== 200) {
-    throw new Error('La IA no respondió bien (' + resp.getResponseCode() + '). Intenta de nuevo.');
-  }
-
-  const json = JSON.parse(resp.getContentText());
+  const respaldo = props.getProperty('GEMINI_MODEL_RESPALDO') || 'gemini-2.5-flash';
+  const json = llamarGemini_(key, [modelo, respaldo], cuerpo);
   const texto = (((json.candidates || [])[0] || {}).content || {}).parts
     ?.map(p => p.text || '').join('') || '{}';
   let datos = {};
@@ -367,6 +359,39 @@ function leerFoto(base64, mime, pin) {
   });
   return { pagina: datos.pagina || null, ocs, lineas: salida.filter(l => l.ean || l.descripcionFoto),
     totalRcb: num(datos.total_rcb), totalEnv: num(datos.total_env) };
+}
+
+/**
+ * Llama a Gemini con reintentos. Si el modelo está saturado (503), con límite (429)
+ * o con error interno (500), espera y reintenta; luego prueba el modelo de respaldo.
+ */
+function llamarGemini_(key, modelos, cuerpo) {
+  const esperas = [2000, 5000, 10000];   // milisegundos entre reintentos
+  let ultimo = '';
+  const lista = modelos.filter((m, i) => m && modelos.indexOf(m) === i);
+  for (const modelo of lista) {
+    const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
+      modelo + ':generateContent?key=' + encodeURIComponent(key);
+    for (let intento = 0; intento <= esperas.length; intento++) {
+      const resp = UrlFetchApp.fetch(url, {
+        method: 'post', contentType: 'application/json',
+        payload: JSON.stringify(cuerpo), muteHttpExceptions: true
+      });
+      const codigo = resp.getResponseCode();
+      if (codigo === 200) return JSON.parse(resp.getContentText());
+      ultimo = codigo;
+      console.warn('Gemini ' + modelo + ' respondió ' + codigo + ': ' + resp.getContentText().slice(0, 300));
+      if ([429, 500, 503].indexOf(codigo) < 0) break;   // otro error: no sirve reintentar este modelo
+      if (intento < esperas.length) Utilities.sleep(esperas[intento]);
+    }
+  }
+  if (ultimo === 503 || ultimo === 500) {
+    throw new Error('Los servidores de la IA de Google están saturados en este momento. Espera un minuto y pulsa "Leer con IA" otra vez.');
+  }
+  if (ultimo === 429) {
+    throw new Error('Se alcanzó el límite de consultas del plan gratuito de Gemini. Espera un minuto e intenta de nuevo.');
+  }
+  throw new Error('La IA no respondió bien (' + ultimo + '). Intenta de nuevo.');
 }
 
 /* ---------- Comparación ---------- */
