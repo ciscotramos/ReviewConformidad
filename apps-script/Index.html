@@ -54,7 +54,13 @@
   .item .circ .ico { width:17px; height:17px; }
   .item .txt { min-width:0; flex:1; }
   .item b { display:block; font-size:14px; }
-  .item span { display:block; font-size:12px; color:var(--gris); margin-top:2px; }
+  .item .txt > span { display:block; font-size:12px; color:var(--gris); margin-top:2px; }
+  /* Datos sin separadores: etiqueta en gris y valor resaltado, separados por espacio */
+  .dato { display:inline-block; margin-right:12px; white-space:nowrap; }
+  .dato .k { color:#8A949A; font-weight:500; }
+  .dato b, .item .dato b, .alerta .dato b { display:inline; margin:0; font-size:inherit;
+                                           color:#2B3439; font-weight:700; }
+  .dato.fuerte { color:#2B3439; font-weight:600; }
   .item .dif { font-weight:800; font-size:15px; white-space:nowrap; }
   .oculto { display:none !important; }
   .spinner { display:inline-block; width:18px; height:18px; border:3px solid rgba(255,255,255,.35);
@@ -75,14 +81,16 @@
   .cuadre.ok { margin-top:10px; padding:10px 12px; border-radius:10px; background:#E6F4F2;
                border:2px solid var(--ok); font-size:14px; font-weight:600; color:#1D6E64; }
   .alerta b { display:block; color:#8A4B00; margin-bottom:4px; }
-  .alerta span { display:block; margin-top:3px; }
+  .alerta > span { display:block; margin-top:3px; }
+  .alerta .linea-sr { margin-top:7px; }
+  .alerta .linea-sr > b { display:inline; color:#2B3439; margin:0; }
   .aviso { font-size:13px; color:var(--gris); }
 </style>
 </head>
 <body>
 <header>
   <h1>Review Conformidad</h1>
-  <small>RUTA SUR S.A.C. · Tacna</small>
+  <small>RUTA SUR S.A.C.<span style="margin-left:10px;opacity:.85">Tacna</span></small>
 </header>
 
 <!-- Pantalla de PIN -->
@@ -178,6 +186,8 @@
   };
   const ico = k => `<svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">${SVG[k]}</svg>`;
   let filtro = 'OBS';
+  // Dato sin separador: etiqueta gris + valor en negrita
+  const D = (k, v) => `<span class="dato"><span class="k">${k}</span> <b>${v}</b></span>`;
 
   let ordenes = [];
   const inpFecha = document.getElementById('fecha');
@@ -229,22 +239,22 @@
       ordenes = lista;
       selOc.innerHTML = lista.length
         ? '<option value="">Elige la orden de compra…</option>' + lista.map(o =>
-            `<option value="${esc(o.oc)}">OC ${esc(o.oc)} · ${o.guias.length} guía(s)</option>`).join('')
+            `<option value="${esc(o.oc)}">OC ${esc(o.oc)} (${o.guias.length} ${o.guias.length === 1 ? 'guía' : 'guías'})</option>`).join('')
         : '<option value="">No hay órdenes cargadas para esta fecha</option>';
     }).withFailureHandler(err).listarOrdenes(inpFecha.value, PIN);
   }
 
   function elegirOc() {
     const o = ordenes.find(x => x.oc === selOc.value);
-    document.getElementById('infoOc').textContent = o
-      ? `Guías: ${o.guias.join(', ') || '—'} · Facturas: ${o.facturas.join(', ') || '—'} · ${o.lineas} líneas`
+    document.getElementById('infoOc').innerHTML = o
+      ? D('Guías', esc(o.guias.join(', ') || '—')) + D('Facturas', esc(o.facturas.join(', ') || '—')) + D('Líneas', o.lineas)
       : '';
     document.getElementById('btnFoto').disabled = !o;
     const av = document.getElementById('avisoSinReg');
     if (o && o.sinRegistro.length) {
       av.innerHTML = `<b>⚠ ${o.sinRegistro.length} producto(s) entregado(s) que NO están registrados en Productos</b>
         <span>La app no podrá comparar estos productos contra la conformidad. Revísalos a mano o pide que los registren:</span>` +
-        o.sinRegistro.map(s => `<span>• Cód. ${esc(s.cod)} — ${esc(s.desc)} — ${s.cantidad} ${esc(s.unidad)} (guía ${esc(s.guia)})</span>`).join('');
+        o.sinRegistro.map(s => `<span class="linea-sr"><b>${esc(s.desc)}</b><br>${D('Cód.', esc(s.cod))}${D('Entregado', s.cantidad + ' ' + esc(s.unidad))}${D('Guía', esc(s.guia))}</span>`).join('');
       av.classList.remove('oculto');
     } else { av.classList.add('oculto'); av.innerHTML = ''; }
     if (!o) { fotos.length = 0; leidos = []; pintarMiniaturas();
@@ -348,7 +358,7 @@
       <tr class="${eanOk(l.ean) && cuenta[String(l.ean || '')] < 2 ? '' : 'ean-mal'}">
         <td><input type="text" inputmode="numeric" value="${l.ean || ''}"
               onchange="leidos[${i}].ean=this.value; pintarLeidos()">
-            <div class="aviso">${esc(l.descripcion || l.descripcionFoto || '')}${l.foto ? ' · foto ' + l.foto : ''}${l.enviado != null ? ' · Pedido ' + l.enviado : ''}${cuenta[String(l.ean || '')] > 1 ? ' · <b style="color:var(--falta)">REPETIDO</b>' : ''}</div></td>
+            <div class="aviso"><div>${esc(l.descripcion || l.descripcionFoto || '')}</div>${l.foto ? D('Foto', l.foto) : ''}${l.enviado != null ? D('Pedido', l.enviado) : ''}${cuenta[String(l.ean || '')] > 1 ? '<b style="color:var(--falta)">REPETIDO</b>' : ''}</div></td>
         <td class="${l.cantidad == null || l.dudosa ? 'ean-mal' : ''}"><input type="number" inputmode="numeric"
               value="${l.cantidad ?? ''}" onchange="leidos[${i}].cantidad=Number(this.value); pintarLeidos()"></td>
         <td><button class="x" onclick="leidos.splice(${i},1); pintarLeidos()">✕</button></td>
@@ -396,7 +406,7 @@
     document.getElementById('sinRegistro').innerHTML = r.sinEan.length
       ? `<div class="alerta" style="margin:0 0 10px"><b>⚠ Entregado pero NO registrado en Productos (${r.sinEan.length})</b>
          <span>Salieron en la guía pero no tienen código de barras registrado. Verifícalos a mano:</span>` +
-        r.sinEan.map(s => `<span>• Cód. ${esc(s.cod)} — ${esc(s.desc)} — entregado: ${s.cantidad} ${esc(s.unidad)} (guía ${esc(s.guia)})</span>`).join('') +
+        r.sinEan.map(s => `<span class="linea-sr"><b>${esc(s.desc)}</b><br>${D('Cód.', esc(s.cod))}${D('Entregado', s.cantidad + ' ' + esc(s.unidad))}${D('Guía', esc(s.guia))}</span>`).join('') +
         `</div>` : '';
     const nObs = r.filas.filter(f => f.estado !== 'OK').length;
     filtro = nObs ? 'OBS' : 'OK';
@@ -422,17 +432,17 @@
           onclick="filtro='${k}'; pintarFiltro()">${ico(k)}${cuenta[k]}</button>`).join('');
     const lista = r.filas.filter(f => filtro === 'OBS' ? f.estado !== 'OK' : f.estado === filtro);
     document.getElementById('filtroCap').innerHTML = `Mostrando <b>${lista.length} ${ETQ_CORTA[filtro]}</b>` +
-      (filtro === 'OBS' ? ' · toca un ícono para filtrar' : ` · <a href="#" onclick="filtro='OBS';pintarFiltro();return false">ver todas</a>`);
+      (filtro === 'OBS' ? '. Toca un ícono para filtrar.' : `<a href="#" style="margin-left:10px" onclick="filtro='OBS';pintarFiltro();return false">Ver todas</a>`);
     document.getElementById('detalle').innerHTML = lista.map(f => {
       const dif = f.diferencia > 0 ? '+' + f.diferencia : f.diferencia < 0 ? '−' + Math.abs(f.diferencia) : '0';
       const linea = f.estado === 'NO_FACTURADO'
-        ? `No está en las guías · Recibido ${f.leido}`
-        : `${ETQ[f.estado]} · Guía ${f.esperado} · Recibido ${f.leido}` +
-          (f.enviadoPV != null && f.enviadoPV !== f.leido ? ` · Pedido ${f.enviadoPV}` : '');
+        ? `<span class="dato fuerte">No está en las guías</span>` + D('Recibido', f.leido)
+        : `<span class="dato fuerte">${ETQ[f.estado]}</span>` + D('Guía', f.esperado) + D('Recibido', f.leido) +
+          (f.enviadoPV != null && f.enviadoPV !== f.leido ? D('Pedido', f.enviadoPV) : '');
       return `<div class="item">
         <div class="circ" style="background:${color(f.estado)}">${ico(f.estado)}</div>
         <div class="txt"><b>${esc(f.desc)}</b><span>${linea}</span>
-          <span>EAN ${esc(f.ean)}${f.cod ? ' · Cód. ' + esc(f.cod) : ''}</span></div>
+          <span>${D('EAN', esc(f.ean))}${f.cod ? D('Cód.', esc(f.cod)) : ''}</span></div>
         ${f.estado === 'OK' ? '' : `<div class="dif" style="color:${color(f.estado)}">${dif}</div>`}
       </div>`;
     }).join('');
