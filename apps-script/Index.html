@@ -70,6 +70,18 @@
   .oc-mini a { margin-left:auto; color:var(--granate); font-weight:700; font-size:13px; text-decoration:none; }
   .pasos-lectura div { display:flex; align-items:center; gap:8px; padding:3px 0; font-size:13px; color:#2B3439; }
   .pasos-lectura .pend { color:#A3ABAF; }
+  .pasos-lectura > div { border-bottom:1px solid #F0F0F0; }
+  .pasos-lectura .acc { margin-left:auto; width:auto; display:inline-flex; align-items:center; gap:4px; white-space:nowrap;
+                        background:#fff; border:1.5px solid var(--falta); color:var(--falta); border-radius:8px;
+                        padding:5px 9px; font-size:12.5px; font-weight:700; }
+  .pasos-lectura .acc.suave { border-color:#CFD6D3; color:var(--gris); }
+  .pasos-lectura .por-que { font-size:11.5px; color:#8A949A; padding:0 0 6px 24px; border:0; }
+  .fotos .mini { position:relative; }
+  .fotos .mini span { position:absolute; left:0; right:0; bottom:3px; text-align:center; font-size:10px; font-weight:800;
+                      color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.6); }
+  .fotos .mini.mal img { border-color:var(--falta); opacity:.75; }
+  .fotos .mini.nueva img { border-color:var(--ok); }
+  .fotos .mini.omitida img { opacity:.35; }
   .pasos-lectura .mk { width:16px; text-align:center; font-weight:900; color:var(--ok); }
   .pasos-lectura .mk.err { color:var(--falta); }
   .mini-sp { display:inline-block; width:14px; height:14px; border:2px solid #DDE3E1; border-top-color:var(--ok);
@@ -164,6 +176,7 @@
     <p class="aviso">Foto plana, con buena luz y sin sombras. Si la hoja es larga, toma varias
       fotos sin repetir líneas.</p>
     <input id="camara" type="file" accept="image/*" capture="environment" multiple class="oculto">
+    <input id="camaraReemplazo" type="file" accept="image/*" capture="environment" class="oculto">
     <div class="fotos" id="miniaturas"></div>
     <div class="fila-btn">
       <button class="sec" id="btnFoto" disabled onclick="document.getElementById('camara').click()">📷 Agregar foto</button>
@@ -171,6 +184,7 @@
     </div>
     <div class="estado" id="estadoLectura"></div>
     <div class="pasos-lectura" id="pasosLectura"></div>
+    <div class="alerta oculto" id="avisoFaltan"></div>
   </section>
 
   <!-- Lectura de la IA plegada (cuando se validó sola): va antes del resultado -->
@@ -350,8 +364,12 @@
   }
 
   function pintarMiniaturas() {
-    document.getElementById('miniaturas').innerHTML =
-      fotos.map((f, i) => `<img src="${f.url}" title="Foto ${i + 1}">`).join('');
+    document.getElementById('miniaturas').innerHTML = fotos.map((f, i) => {
+      const r = resultadosFotos[i];
+      const cls = omitidas.has(i) ? 'omitida' : (r && fotoFallida(r)) ? 'mal' : f.nueva ? 'nueva' : '';
+      const et = omitidas.has(i) ? `${i + 1} omitida` : (r && fotoFallida(r)) ? `${i + 1} ✕` : f.nueva ? `${i + 1} nueva` : `${i + 1}`;
+      return `<div class="mini ${cls}"><img src="${f.url}" title="Foto ${i + 1}"><span>${et}</span></div>`;
+    }).join('');
     document.getElementById('btnLeer').disabled = fotos.length === 0;
   }
 
@@ -383,57 +401,121 @@
     document.getElementById('pasosLectura').innerHTML = estados.map(s => {
       const mk = s.st === 'ok' ? '<span class="mk">✓</span>' : s.st === 'err' ? '<span class="mk err">✕</span>'
                : s.st === 'run' ? '<span class="mk"><span class="mini-sp"></span></span>' : '<span class="mk pend">○</span>';
-      return `<div class="${s.st === 'pend' ? 'pend' : ''}">${mk}${s.t}</div>`;
+      return `<div class="${s.st === 'pend' ? 'pend' : ''}">${mk}${s.t}${s.boton || ''}</div>` + (s.porQue ? `<div class="por-que">${s.porQue}</div>` : '');
     }).join('');
   }
 
+  /* ---- Lectura de fotos: se puede volver a tomar solo la que falló ---- */
+  var resultadosFotos = [];      // resultado de cada foto (por índice)
+  let pasosLectura = [];
+  var omitidas = new Set();      // fotos que el usuario decidió no usar
+  var leyendo = false;
+  const fotoFallida = r => !!(r && (r.error || !r.lineas || !r.lineas.length));
+
+  function pasoFoto(i) {
+    const r = resultadosFotos[i];
+    if (omitidas.has(i)) return { t: `Foto ${i + 1}: omitida`, st: 'pend',
+      boton: `<button class="acc suave" onclick="reemplazarFoto(${i})">📷 Volver a tomar</button>` };
+    if (!r) return { t: `Foto ${i + 1}`, st: 'pend' };
+    if (r.leyendo) return { t: `Foto ${i + 1}: ${fotos[i].nueva ? 'leyendo la foto nueva…' : 'leyendo…'}`, st: 'run' };
+    if (fotoFallida(r)) return { t: `Foto ${i + 1}: no se pudo leer`, st: 'err',
+      boton: `<button class="acc" onclick="reemplazarFoto(${i})">📷 Volver a tomar</button>`,
+      porQue: 'Salió borrosa, cortada o con sombra. Tómala de nuevo, solo esa.' };
+    return { t: `Foto ${i + 1} leída: ${r.lineas.length} ${r.lineas.length === 1 ? 'línea' : 'líneas'}` +
+      (r.fuente ? ` <span style="color:#8A949A">(${esc(r.fuente)})</span>` : ''), st: 'ok',
+      boton: leyendo ? '' : `<button class="acc suave" onclick="reemplazarFoto(${i})">↻ Cambiar</button>` };
+  }
+  function refrescarPasos(comparar) {
+    pasosLectura = fotos.map((_, i) => pasoFoto(i));
+    pasosLectura.push({ t: 'Comparar con las guías', st: comparar || 'pend' });
+    pintarPasos(pasosLectura);
+    pintarMiniaturas();
+  }
+
+  /* Lee las fotos indicadas (hasta 3 a la vez). Devuelve un error de PIN si lo hubo. */
+  async function leerFotos(indices, bLeer) {
+    let k = 0, listas = 0, errPin = null;
+    indices.forEach(i => { resultadosFotos[i] = { leyendo: true }; });
+    refrescarPasos();
+    async function trabajador() {
+      while (k < indices.length && !errPin) {
+        const i = indices[k++];
+        try {
+          resultadosFotos[i] = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
+        } catch (e) {
+          if (/PIN_/.test(e.message)) { errPin = e; return; }
+          resultadosFotos[i] = { error: e.message };
+        }
+        listas++;
+        if (bLeer) bLeer.texto(`Leyendo ${listas}/${indices.length}…`);
+        refrescarPasos();
+      }
+    }
+    await Promise.all([trabajador(), trabajador(), trabajador()]);
+    return errPin;
+  }
+
   async function leerTodo() {
-    const est = document.getElementById('estadoLectura');
     const bLeer = ocupado(document.getElementById('btnLeer'), 'Leyendo…');
     const bFoto = document.getElementById('btnFoto'); bFoto.disabled = true;
     compactarPaso1(true);
     ['secLeidos', 'secResultado', 'barraIA'].forEach(id => document.getElementById(id).classList.add('oculto'));
-    est.textContent = ''; lecturaAbierta = false;
+    document.getElementById('estadoLectura').textContent = ''; lecturaAbierta = false;
+    resultadosFotos = new Array(fotos.length); omitidas.clear();
+    fotos.forEach(f => { f.nueva = false; });
+    leyendo = true;
     try {
-    leidos = [];
-    const ocsFoto = [], errores = [];
-    totalHoja = null;
-    const pasos = fotos.map((_, i) => ({ t: `Foto ${i + 1}`, st: 'pend' }));
-    pasos.push({ t: 'Comparar con las guías', st: 'pend' });
-    // Se leen hasta 3 fotos a la vez; los resultados se juntan en el orden de las fotos.
-    const resultados = new Array(fotos.length);
-    let siguiente = 0, listas = 0, errPin = null;
-    async function trabajador() {
-      while (siguiente < fotos.length && !errPin) {
-        const i = siguiente++;
-        pasos[i].st = 'run'; pintarPasos(pasos);
-        try {
-          const r = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
-          resultados[i] = r;
-          pasos[i].st = r.lineas.length ? 'ok' : 'err';
-          pasos[i].t = `Foto ${i + 1} leída: ${r.lineas.length} ${r.lineas.length === 1 ? 'línea' : 'líneas'}` +
-            (r.fuente ? ` <span style="color:#8A949A">(${esc(r.fuente)})</span>` : '');
-        } catch (e) {
-          if (/PIN_/.test(e.message)) { errPin = e; return; }
-          resultados[i] = { error: e.message };
-          pasos[i].st = 'err'; pasos[i].t = `Foto ${i + 1}: no se pudo leer`;
-        }
-        listas++;
-        bLeer.texto(`Leyendo ${listas}/${fotos.length}…`);
-        pintarPasos(pasos);
-      }
+      const errPin = await leerFotos(fotos.map((_, i) => i), bLeer);
+      if (errPin) return err(errPin);
+    } finally {
+      leyendo = false; bLeer.fin(); bFoto.disabled = !selOc.value;
     }
-    await Promise.all([trabajador(), trabajador(), trabajador()]);
+    await consolidarLectura();
+  }
+
+  /* Botón "Volver a tomar" / "Cambiar": abre la cámara solo para esa foto */
+  let fotoAReemplazar = null;
+  function reemplazarFoto(i) {
+    if (leyendo) return;
+    fotoAReemplazar = i;
+    document.getElementById('camaraReemplazo').click();
+  }
+  document.getElementById('camaraReemplazo').addEventListener('change', async e => {
+    const f = e.target.files[0]; e.target.value = '';
+    const i = fotoAReemplazar; fotoAReemplazar = null;
+    if (!f || i == null) return;
+    fotos[i] = Object.assign(await comprimir(f), { nueva: true });
+    omitidas.delete(i);
+    ['secLeidos', 'secResultado', 'barraIA'].forEach(id => document.getElementById(id).classList.add('oculto'));
+    leyendo = true;
+    let errPin;
+    try { errPin = await leerFotos([i]); } finally { leyendo = false; }
     if (errPin) return err(errPin);
-    resultados.forEach((r, i) => {
-      if (!r) return;
+    await consolidarLectura();
+  });
+
+  /* "Seguir sin la foto X": no se usa esa página */
+  async function seguirSinFallidas() {
+    resultadosFotos.forEach((r, i) => { if (fotoFallida(r)) omitidas.add(i); });
+    await consolidarLectura();
+  }
+
+  /* Junta las líneas de todas las fotos leídas y decide: validar sola, revisar o esperar fotos faltantes */
+  async function consolidarLectura() {
+    leidos = []; totalHoja = null;
+    const ocsFoto = [], errores = [];
+    resultadosFotos.forEach((r, i) => {
+      if (!r || omitidas.has(i)) return;
       if (r.error) { errores.push(`Foto ${i + 1}: ${r.error}`); return; }
       r.ocs.forEach(o => { if (!ocsFoto.includes(o)) ocsFoto.push(o); });
       if (r.totalRcb != null) totalHoja = r.totalRcb;
-      r.lineas.forEach(l => leidos.push(Object.assign(l, { foto: i + 1 })));
+      r.lineas.forEach(l => leidos.push(Object.assign({}, l, { foto: i + 1 })));
       if (!r.lineas.length) errores.push(`Foto ${i + 1}: no se encontraron productos.`);
     });
     ocsFotoUlt = ocsFoto;
+    const est = document.getElementById('estadoLectura');
+    est.innerHTML = errores.length ? '⚠ ' + errores.map(esc).join('<br>⚠ ') : '';
+
     // ¿La conformidad corresponde a la OC elegida?
     const ajenas = ocsFoto.filter(o => o !== selOc.value);
     const avOc = document.getElementById('avisoOcFoto');
@@ -443,24 +525,36 @@
         Revisa que sea la hoja correcta antes de validar.</span>`;
       avOc.classList.remove('oculto');
     } else avOc.classList.add('oculto');
-    if (errores.length) est.innerHTML = '⚠ ' + errores.map(esc).join('<br>⚠ ');
-    compactarPaso1(true);   // actualiza la cantidad de fotos
+    compactarPaso1(true);
 
-    // ¿Lectura limpia? Cuadra con el Total, sin líneas dudosas, sin errores y la OC coincide.
-    const limpia = leidos.length && !errores.length && !ajenas.length && cuadraTotal() && !leidos.some(lineaConProblema);
+    // Fotos que faltan leer: se ofrece volver a tomarlas o seguir sin ellas
+    const fallidas = resultadosFotos.map((r, i) => i).filter(i => !omitidas.has(i) && fotoFallida(resultadosFotos[i]));
+    const avF = document.getElementById('avisoFaltan');
+    if (fallidas.length) {
+      const nums = fallidas.map(i => i + 1).join(', ');
+      const leidasOk = fotos.length - fallidas.length - omitidas.size;
+      avF.innerHTML = `<b>⚠ Falta leer ${fallidas.length === 1 ? '1 foto' : fallidas.length + ' fotos'}</b>
+        <span>Puedes volver a tomar ${fallidas.length === 1 ? 'la foto ' + nums : 'las fotos ' + nums}, o seguir con ${leidasOk === 1 ? 'la que se leyó' : 'las ' + leidasOk + ' que se leyeron'}.</span>
+        ${leidasOk ? `<button class="sec" style="margin-top:9px" onclick="seguirSinFallidas()">Seguir sin ${fallidas.length === 1 ? 'la foto ' + nums : 'las fotos ' + nums}</button>` : ''}`;
+      avF.classList.remove('oculto');
+      refrescarPasos();
+      return;
+    }
+    avF.classList.add('oculto');
+    refrescarPasos();
+
+    // ¿Lectura limpia? Cuadra con el Total, sin líneas dudosas y la OC coincide.
+    const limpia = leidos.length && !ajenas.length && cuadraTotal() && !leidos.some(lineaConProblema);
     verOtras = false;
     if (limpia) {
       autoValidado = true;
-      pasos[pasos.length - 1].st = 'run'; pintarPasos(pasos);
+      refrescarPasos('run');
       await compararDoc(true);
-      pasos[pasos.length - 1].st = 'ok'; pintarPasos(pasos);
+      refrescarPasos('ok');
     } else {
       autoValidado = false;
       pintarLeidos();
       document.getElementById('secLeidos').scrollIntoView({ behavior: 'smooth' });
-    }
-    } finally {
-      bLeer.fin(); bFoto.disabled = !selOc.value;
     }
   }
 
@@ -551,6 +645,8 @@
     document.getElementById('pasosLectura').innerHTML = '';
     lecturaAbierta = false;
     document.getElementById('barraIA').classList.add('oculto');
+    resultadosFotos = []; omitidas.clear();
+    document.getElementById('avisoFaltan').classList.add('oculto');
     compactarPaso1(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
     cargarOrdenes();   // vuelve a leer las órdenes (y XML nuevos del Drive)
