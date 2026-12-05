@@ -86,6 +86,10 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true          // para que recuerde el PIN
             allowFileAccess = false
             mediaPlaybackRequiresUserGesture = true
+            // La pantalla no se amplía con dos dedos; solo la foto del visor (lo maneja la página)
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
         }
         // La app de Apps Script va dentro de un marco en GitHub Pages: necesita cookies de terceros.
         CookieManager.getInstance().apply {
