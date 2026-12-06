@@ -276,3 +276,11 @@ test('OCR real: foto con dígitos mal leídos (6 por 8) no se acepta y pasa a Ge
   assert.deepEqual(resumen(d)[4], ['7750182003834', 60, 60]);
   assert.ok(gs.calidadOcr_(d) < 0.8);
 });
+
+test('OCR real: Total con los números en otro orden ("-1320.0", "3388.00", "2068.00")', () => {
+  const gs = crearEntorno();
+  const d = gs.parsearOcrConformidad_(ocrReal('f12_total_desordenado.txt'));
+  assert.equal(d.total_env, 3388);
+  assert.equal(d.total_rcb, 2068);
+  assert.deepEqual(resumen(d), [['7750182006958', 15, 15]]);
+});

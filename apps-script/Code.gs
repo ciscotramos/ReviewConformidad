@@ -586,7 +586,7 @@ function parsearOcrConformidad_(texto) {
     // a0) los números de las líneas pegadas antes de "Total:" (Env, Rcb, Dif), aunque traigan el LPNs
     //     al lado ("-24.00 2") o un solo decimal ("-1320.0"); solo se aceptan si cuadran.
     const cerca = [];
-    for (let j = idxTotal - 1; j >= 0 && j >= idxTotal - 4; j--) {
+    for (let j = idxTotal - 1; j >= 0 && j >= idxTotal - 7 && [].concat(...cerca.map(c => c.v)).length < 3; j--) {
       const l = lineas[j];
       if (/^\d{1,3}$/.test(l)) continue;                       // LPNs suelto
       const toks = l.match(/^-?\d+[.,]\d{1,2}(?:\d|-)?(?:\s+-?\d+[.,]\d{1,2}(?:\d|-)?)*(?:\s+\d{1,3})?$/) ? l.match(/-?\d+[.,]\d{1,2}/g) : null;
@@ -595,8 +595,12 @@ function parsearOcrConformidad_(texto) {
     }
     const vals = [].concat(...cerca.map(c => c.v));
     if (vals.length >= 3) {
-      const t = vals.slice(-3);
-      if (cuadra(t)) { totalEnv = t[0]; totalRcb = t[1]; cerca.forEach(c => lineasTotal.add(c.j)); }
+      // El OCR a veces cambia el orden ("-1320.0", "3388.00", "2068.00"): se busca el orden en que
+      // Rcb − Env = Dif exacto (con signo) y Env ≥ Rcb.
+      const [x, y, z] = vals.slice(-3);
+      const ordenes = [[x, y, z], [y, z, x], [z, x, y], [x, z, y], [y, x, z], [z, y, x]];
+      const t = ordenes.find(o => Math.abs((o[1] - o[0]) - o[2]) < 0.001 && o[0] >= o[1]);
+      if (t) { totalEnv = t[0]; totalRcb = t[1]; cerca.forEach(c => lineasTotal.add(c.j)); }
     }
   }
   if (idxTotal >= 0 && totalEnv == null) {
