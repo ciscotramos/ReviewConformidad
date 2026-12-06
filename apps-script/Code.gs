@@ -313,11 +313,14 @@ function mapaProductos_() {
 
 /* ---------- Lectura de la foto con IA ---------- */
 
-function leerFoto(base64, mime, pin) {
+/** La app lo llama por cada foto. oc (opcional) es la orden elegida, solo para el registro. */
+function leerFoto(base64, mime, pin, oc) {
   validarPin_(pin);
-  const props = PropertiesService.getScriptProperties();
+  return leerFotoInterna_(base64, mime, null, oc);
+}
 
-  const prompt =
+function promptConformidad_() {
+  return (
     'Esta es la foto de una página de la constancia de recepción (conformidad) de SPSA / ' +
     'Plaza Vea en Perú. Es una tabla con columnas: Nro OC, Nro ASN, Nro Docto, Cod Barra, ' +
     'Descrip Artic, Un Env (pedido de tienda), Un Rcb (unidades recibidas), Rep Dif rcb, LPNs Rcb, Verificada Usuario.\n' +
@@ -336,10 +339,21 @@ function leerFoto(base64, mime, pin) {
     'La fila "Total:" NO es un producto: no la pongas en "lineas". Si aparece, devuelve sus números ' +
     'en "total_env" y "total_rcb" (si no aparece en esta foto, pon null).\n' +
     'Devuelve solo JSON: {"pagina":1,"total_env":null,"total_rcb":null,"lineas":[{"oc":"14863524",' +
-    '"ean":"7750182001199","descripcion":"SAN LUIS AGUA CON GAS BT 625 ML","un_env":15,"un_rcb":15,"dif":0}]}';
+    '"ean":"7750182001199","descripcion":"SAN LUIS AGUA CON GAS BT 625 ML","un_env":15,"un_rcb":15,"dif":0}]}');
+}
 
+/**
+ * Lee una foto. ordenForzado (opcional) es la lista de lectores a usar, por ejemplo ['gemini', 'claude']
+ * para la segunda lectura; si no se da, se usa IA_ORDEN. Cada lectura se guarda (foto y texto) para
+ * poder revisar después cualquier caso.
+ */
+function leerFotoInterna_(base64, mime, ordenForzado, oc) {
+  const props = PropertiesService.getScriptProperties();
+  mime = mime || 'image/jpeg';
   // Orden de lectura: OCR de Drive (gratis) -> Gemini -> Claude (propiedad IA_ORDEN).
-  const lectura = leerConIA_(props, prompt, base64, mime || 'image/jpeg');
+  const lectura = leerConIA_(props, promptConformidad_(), base64, mime, ordenForzado);
+  guardarLectura_(base64, mime, oc, lectura.fuente + (ordenForzado ? ' (2.ª lectura)' : ''),
+    lectura.textoOcr || JSON.stringify(lectura.datos));
   const datos = lectura.datos;
   const lineas = datos.lineas;
   const num = numero_;
@@ -379,8 +393,9 @@ function leerFoto(base64, mime, pin) {
  * El OCR de Drive solo se acepta si al menos el 80 % de las filas cuadran (Rcb − Env = Dif);
  * si no, pasa a la siguiente opción.
  */
-function leerConIA_(props, prompt, base64, mime) {
-  const orden = (props.getProperty('IA_ORDEN') || 'drive,gemini,claude').toLowerCase().split(',').map(s => s.trim());
+function leerConIA_(props, prompt, base64, mime, ordenForzado) {
+  const orden = ordenForzado ||
+    (props.getProperty('IA_ORDEN') || 'drive,gemini,claude').toLowerCase().split(',').map(s => s.trim());
   const errores = [];
   for (const ia of orden) {
     try {
@@ -397,7 +412,7 @@ function leerConIA_(props, prompt, base64, mime) {
         if (datos.total_rcb == null && /\btota[l1I]\b/i.test(textoOcr)) {
           guardarFalloOcr_(base64, mime, textoOcr, 'sin número de Total (' + datos.lineas.length + ' filas leídas bien)');
         }
-        return { datos, fuente: 'OCR' };
+        return { datos, fuente: 'OCR', textoOcr };
       }
       if (ia === 'claude') {
         const key = props.getProperty('CLAUDE_API_KEY');
@@ -504,6 +519,83 @@ function guardarFalloOcr_(base64, mime, textoOcr, motivo) {
 }
 
 /**
+ * Guarda la foto y el texto de CADA lectura (hoja "Lecturas" y carpeta "Lecturas" dentro de la
+ * carpeta de los XML). Si una lectura sale mal en campo, así se puede reproducir el caso exacto.
+ * Si no se puede guardar, la lectura sigue igual (solo queda el aviso en el registro).
+ */
+function guardarLectura_(base64, mime, oc, fuente, texto) {
+  try {
+    const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
+    const padre = DriveApp.getFolderById(idCarpeta);
+    const sub = padre.getFoldersByName('Lecturas');
+    const carpeta = sub.hasNext() ? sub.next() : padre.createFolder('Lecturas');
+    const nombre = 'oc' + (oc || 'x') + '_' + Utilities.formatDate(new Date(), 'America/Lima', 'yyyyMMdd_HHmmss') + '_' +
+      Math.floor(Math.random() * 1000) + (/png/.test(mime) ? '.png' : '.jpg');
+    const foto = carpeta.createFile(Utilities.newBlob(Utilities.base64Decode(base64), mime, nombre));
+    const ss = ss_();
+    let sh = ss.getSheetByName('Lecturas');
+    if (!sh) {
+      sh = ss.insertSheet('Lecturas');
+      sh.appendRow(['FECHA', 'ORDEN_COMPRA', 'FUENTE', 'FOTO', 'FOTO_ID', 'TEXTO']);
+      sh.getRange(1, 1, 1, 6).setFontWeight('bold'); sh.setFrozenRows(1);
+    }
+    sh.appendRow([new Date(), String(oc || ''), fuente, nombre, foto.getId(), String(texto || '').slice(0, 45000)]);
+  } catch (e) {
+    console.error('No se pudo guardar la lectura: ' + e.message);
+  }
+}
+
+/* ---------- Segunda lectura de las filas con observaciones ---------- */
+
+/**
+ * La app lo llama cuando la comparación tiene observaciones. Vuelve a leer las fotos con OTRO lector
+ * (por defecto Gemini; si la foto ya la leyó Gemini, Claude o el OCR) y compara, solo para los
+ * códigos observados, lo recibido según cada lectura.
+ *  fotos      : [{ b64, mime, fuente }]   fuente = lector que leyó la foto la primera vez
+ *  leidos     : [{ ean, cantidad }]       primera lectura (lo que se comparó)
+ *  observados : [ean]                     códigos con observación
+ * Devuelve { disponible, confirmado, filas: [{ ean, primera, segunda, coincide }], motivo }.
+ * Si no hay segundo lector disponible (sin clave, cuota agotada), disponible = false: la app debe
+ * pedir al transportista que verifique esas filas en la hoja antes de retirarse.
+ */
+function confirmarObservaciones(fotos, leidos, observados, pin, oc) {
+  validarPin_(pin);
+  const segunda = [];
+  try {
+    (fotos || []).forEach(f => {
+      const otros = ['gemini', 'claude', 'drive'].filter(x => x !== { OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[f.fuente]);
+      const r = leerFotoInterna_(f.b64, f.mime, otros, oc);
+      r.lineas.forEach(l => segunda.push({ ean: l.ean, cantidad: l.cantidad }));
+    });
+  } catch (e) {
+    return { disponible: false, confirmado: false, filas: [], motivo: e.message };
+  }
+  return contrastarLecturas_(leidos, segunda, observados);
+}
+
+/** Compara dos lecturas solo en los códigos indicados. */
+function contrastarLecturas_(primera, segunda, eans) {
+  const suma = lista => {
+    const m = {};
+    (lista || []).forEach(l => {
+      const e = limpiarEan_(l.ean);
+      if (!e) return;
+      m[e] = redondear_((m[e] || 0) + (numero_(l.cantidad) || 0));
+    });
+    return m;
+  };
+  const a = suma(primera), b = suma(segunda);
+  const filas = (eans || []).map(x => {
+    const e = limpiarEan_(x);
+    const p = e in a ? a[e] : null, q = e in b ? b[e] : null;
+    // Un código que una lectura no vio cuenta como 0 recibidos en esa lectura
+    const coincide = Math.abs((p || 0) - (q || 0)) < 0.001;
+    return { ean: e, primera: p, segunda: q, coincide };
+  });
+  return { disponible: true, confirmado: filas.every(f => f.coincide), filas };
+}
+
+/**
  * No se ejecuta nunca. Solo existe para que Apps Script pida el permiso completo de Drive
  * (crear y borrar archivos), que necesita el OCR. Sin esto solo pide "ver" Drive y el OCR da 403.
  */
@@ -586,7 +678,7 @@ function parsearOcrConformidad_(texto) {
     // a0) los números de las líneas pegadas antes de "Total:" (Env, Rcb, Dif), aunque traigan el LPNs
     //     al lado ("-24.00 2") o un solo decimal ("-1320.0"); solo se aceptan si cuadran.
     const cerca = [];
-    for (let j = idxTotal - 1; j >= 0 && j >= idxTotal - 4; j--) {
+    for (let j = idxTotal - 1; j >= 0 && j >= idxTotal - 7 && [].concat(...cerca.map(c => c.v)).length < 3; j--) {
       const l = lineas[j];
       if (/^\d{1,3}$/.test(l)) continue;                       // LPNs suelto
       const toks = l.match(/^-?\d+[.,]\d{1,2}(?:\d|-)?(?:\s+-?\d+[.,]\d{1,2}(?:\d|-)?)*(?:\s+\d{1,3})?$/) ? l.match(/-?\d+[.,]\d{1,2}/g) : null;
@@ -595,8 +687,12 @@ function parsearOcrConformidad_(texto) {
     }
     const vals = [].concat(...cerca.map(c => c.v));
     if (vals.length >= 3) {
-      const t = vals.slice(-3);
-      if (cuadra(t)) { totalEnv = t[0]; totalRcb = t[1]; cerca.forEach(c => lineasTotal.add(c.j)); }
+      // El OCR a veces cambia el orden ("-1320.0", "3388.00", "2068.00"): se busca el orden en que
+      // Rcb − Env = Dif exacto (con signo) y Env ≥ Rcb.
+      const [x, y, z] = vals.slice(-3);
+      const ordenes = [[x, y, z], [y, z, x], [z, x, y], [x, z, y], [y, x, z], [z, y, x]];
+      const t = ordenes.find(o => Math.abs((o[1] - o[0]) - o[2]) < 0.001 && o[0] >= o[1]);
+      if (t) { totalEnv = t[0]; totalRcb = t[1]; cerca.forEach(c => lineasTotal.add(c.j)); }
     }
   }
   if (idxTotal >= 0 && totalEnv == null) {
