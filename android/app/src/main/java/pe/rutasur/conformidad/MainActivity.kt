@@ -38,6 +38,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
     private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    private var ultimoAtras = 0L
+    private var avisoSalir: Toast? = null
     private var cameraUri: Uri? = null
 
     // Resultado de la cámara: devuelve la foto tomada a la página.
@@ -129,7 +131,17 @@ class MainActivity : AppCompatActivity() {
         // Atrás: retrocede dentro de la app; si no hay a dónde, cierra.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) webView.goBack() else finish()
+                if (webView.canGoBack()) { webView.goBack(); return }
+                // Como en las otras apps: hay que pulsar atrás dos veces seguidas para salir
+                val ahora = System.currentTimeMillis()
+                if (ahora - ultimoAtras < 2000) {
+                    avisoSalir?.cancel()
+                    finish()
+                } else {
+                    ultimoAtras = ahora
+                    avisoSalir = Toast.makeText(this@MainActivity, "Pulsa atrás otra vez para salir", Toast.LENGTH_SHORT)
+                    avisoSalir?.show()
+                }
             }
         })
 
