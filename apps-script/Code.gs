@@ -18,6 +18,10 @@
  *  - GEMINI_MODEL   (opcional, por defecto gemini-2.5-flash)
  *  - GEMINI_MODEL_RESPALDO (opcional, modelo que se usa si el principal está saturado)
  *  - APP_PIN        (recomendado, PIN de acceso del transportista; vacío = sin PIN)
+ *  - GUARDAR_FOTOS  (opcional, "si" por defecto): "no" deja de guardar cada foto leída en "Lecturas".
+ *                   Las que fallan se guardan siempre en "OCR fallidos".
+ *  - DIAS_FOTOS     (opcional, 30 por defecto): las fotos y filas de "Lecturas" y "OCR fallidos" con
+ *                   más días que este se eliminan solas y por completo (sin pasar por la papelera).
  *  - SHEET_ID       (opcional, si el script no está dentro del Sheet)
  */
 
@@ -133,6 +137,7 @@ function sincronizarXmlDrive() {
   try {
     const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
     if (!idCarpeta) throw new Error('Falta configurar XML_FOLDER_ID en las propiedades del script.');
+    limpiarFotosAntiguas_();   // una vez al día; nunca detiene la lectura de XML
     const ss = ss_();
     if (!ss.getSheetByName(HOJAS.PROCESADOS)) setup_();
     const shP = ss.getSheetByName(HOJAS.PROCESADOS);
@@ -523,7 +528,67 @@ function guardarFalloOcr_(base64, mime, textoOcr, motivo) {
  * carpeta de los XML). Si una lectura sale mal en campo, así se puede reproducir el caso exacto.
  * Si no se puede guardar, la lectura sigue igual (solo queda el aviso en el registro).
  */
+/**
+ * Elimina por completo (sin papelera) las fotos de "Lecturas" y "OCR fallidos" con más de DIAS_FOTOS
+ * días (30 por defecto) y sus filas en las hojas del mismo nombre. Corre sola con la revisión
+ * automática de XML, como máximo una vez al día. Nunca lanza error.
+ */
+function limpiarFotosAntiguas_(forzar) {
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const hoy = Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd');
+    if (!forzar && props.getProperty('ULTIMA_LIMPIEZA') === hoy) return { fotos: 0, filas: 0 };
+    const dias = Math.max(1, Number(props.getProperty('DIAS_FOTOS')) || 30);
+    const limite = new Date(Date.now() - dias * 86400000);
+    const padre = DriveApp.getFolderById(props.getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO);
+    const token = ScriptApp.getOAuthToken();
+    const inicio = Date.now();
+    let fotos = 0, filas = 0, pendiente = false;
+
+    ['Lecturas', 'OCR fallidos'].forEach(nombre => {
+      const it = padre.getFoldersByName(nombre);
+      if (!it.hasNext()) return;
+      const archivos = it.next().getFiles();
+      while (archivos.hasNext()) {
+        if (Date.now() - inicio > 120000) { pendiente = true; break; }   // sigue mañana
+        const f = archivos.next();
+        if (f.getDateCreated() >= limite) continue;
+        // DELETE de la API de Drive: borrado definitivo, no va a la papelera
+        const r = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + f.getId(), {
+          method: 'delete', headers: { Authorization: 'Bearer ' + token }, muteHttpExceptions: true
+        });
+        if (r.getResponseCode() < 300) fotos++;
+      }
+    });
+
+    // Filas viejas de las hojas (columna A = fecha; están en orden de llegada)
+    const ss = ss_();
+    ['Lecturas', 'OCR_Fallidos'].forEach(nombre => {
+      const sh = ss.getSheetByName(nombre);
+      if (!sh || sh.getLastRow() < 2) return;
+      const fechas = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
+      let n = 0;
+      while (n < fechas.length && fechas[n][0] instanceof Date && fechas[n][0] < limite) n++;
+      if (n) { sh.deleteRows(2, n); filas += n; }
+    });
+
+    if (!pendiente) props.setProperty('ULTIMA_LIMPIEZA', hoy);
+    console.log('Limpieza de fotos: ' + fotos + ' fotos y ' + filas + ' filas eliminadas (más de ' + dias + ' días).');
+    return { fotos, filas };
+  } catch (e) {
+    console.error('No se pudo limpiar las fotos antiguas: ' + e.message);
+    return { fotos: 0, filas: 0, error: e.message };
+  }
+}
+
+/** Para probar desde el editor: ejecuta la limpieza ahora y muestra cuánto borró. */
+function limpiarFotosAhora() {
+  soloEditor_();
+  console.log(JSON.stringify(limpiarFotosAntiguas_(true)));
+}
+
 function guardarLectura_(base64, mime, oc, fuente, texto) {
+  if (String(PropertiesService.getScriptProperties().getProperty('GUARDAR_FOTOS') || 'si').trim().toLowerCase() === 'no') return;
   try {
     const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
     const padre = DriveApp.getFolderById(idCarpeta);
