@@ -146,6 +146,16 @@
   .alerta .linea-sr { margin-top:7px; }
   .alerta .linea-sr > b { display:inline; color:#2B3439; margin:0; }
   .aviso { font-size:13px; color:var(--gris); }
+  .verif-ok { margin:0 0 10px; padding:9px 12px; border-radius:10px; background:#E3F2EF; color:#1B5E56; font-size:13px; font-weight:600; }
+  .verif-txt { font-size:13px; margin:0 0 8px; }
+  .verif-fila { background:#fff; border:1.5px solid #DFE5E3; border-radius:10px; padding:10px 12px; margin-bottom:8px; }
+  .verif-fila.lista { border-color:var(--ok); }
+  .verif-fila .nm { font-weight:700; }
+  .verif-fila .ean { font-size:12px; color:var(--gris); }
+  .verif-fila .preg { font-size:12px; color:var(--gris); margin-top:4px; }
+  .verif-btns { display:flex; gap:6px; margin-top:8px; }
+  .verif-btns button { flex:1; width:auto; padding:9px 4px; font-size:14px; background:#fff; color:var(--azul); border:1.5px solid #DFE5E3; }
+  .verif-btns button.on { border:2px solid var(--ok); background:#E3F2EF; color:#1B5E56; }
 </style>
 </head>
 <body>
@@ -231,6 +241,7 @@
   <section class="card oculto" id="secResultado">
     <div class="paso">Resultado</div>
     <div id="veredicto" class="veredicto"></div>
+    <div id="verificacion"></div>
     <div class="resumen" id="resumen"></div>
     <div id="sinRegistro"></div>
     <div id="bloqueObs">
@@ -586,6 +597,7 @@
     document.getElementById('estadoLectura').textContent = ''; lecturaAbierta = false;
     resultadosFotos = new Array(fotos.length); omitidas.clear();
     fotos.forEach(f => { f.nueva = false; });
+    verif = null; verificados = {};
     leyendo = true;
     try {
       const errPin = await leerFotos(fotos.map((_, i) => i), bLeer);
@@ -765,6 +777,7 @@
     document.getElementById('avisoTotal').textContent = '';
     document.getElementById('avisoTotal').className = 'aviso';
     detalleAbierto = false; autoValidado = false; verOtras = false;
+    verif = null; verificados = {}; document.getElementById('verificacion').innerHTML = '';
     document.getElementById('listaConformes').classList.add('oculto');
     document.getElementById('pasosLectura').innerHTML = '';
     lecturaAbierta = false;
@@ -791,8 +804,115 @@
           descripcion: l.descripcionFoto || l.descripcion || '' })), PIN);
       ultimo.doc = `OC ${oc} (guías ${ultimo.guias.join(', ')})`;
       pintarResultado();
-    } catch (e) { err(e); }
-    finally { bVal.fin(); }
+    } catch (e) { err(e); bVal.fin(); return; }
+    bVal.fin();
+    revisarObservaciones();
+  }
+
+  /* ---- Segunda lectura: ninguna observación se da por buena con una sola lectura ----
+     verif.estado: 'confirmando' | 'ok' (2 lecturas coinciden) | 'difiere' (no coinciden: el transportista
+     marca lo que dice la hoja) | 'manual' (no hubo 2.ª lectura: confirma cada observación en la hoja). */
+  let verif = null;
+  let verificados = {};          // ean -> unidades que el transportista vio en la hoja (o confirmó)
+  function eansObservados() {
+    return ultimo.filas.filter(f => f.estado !== 'OK' && !(f.ean in verificados)).map(f => f.ean);
+  }
+  function descDe(ean) {
+    const f = ultimo.filas.find(x => x.ean === ean); return f ? f.desc : ean;
+  }
+  async function revisarObservaciones() {
+    const obs = eansObservados();
+    if (!obs.length) {
+      verif = ultimo.filas.some(f => f.estado !== 'OK') || Object.keys(verificados).length ? { estado: 'ok', manual: true } : null;
+      return pintarVerificacion();
+    }
+    verif = { estado: 'confirmando' };
+    pintarVerificacion();
+    const usadas = fotos.map((f, i) => ({ f, r: resultadosFotos[i], i }))
+      .filter(x => x.r && !x.r.error && !omitidas.has(x.i))
+      .map(x => ({ b64: x.f.b64, mime: x.f.mime, fuente: x.r.fuente }));
+    let r;
+    try {
+      r = usadas.length ? await llamar('confirmarObservaciones', usadas,
+        leidos.map(l => ({ ean: l.ean, cantidad: l.cantidad })), obs, PIN, selOc.value) : { disponible: false };
+    } catch (e) {
+      if (/PIN_/.test(e.message)) return err(e);
+      r = { disponible: false, motivo: e.message };
+    }
+    const primera = ean => { const f = ultimo.filas.find(x => x.ean === ean); return f ? f.leido : 0; };
+    if (r.disponible && r.confirmado) {
+      obs.forEach(e => { verificados[e] = primera(e); });
+      verif = { estado: 'ok' };
+    } else if (r.disponible) {
+      // Las que coinciden quedan confirmadas; las que no, las decide el transportista mirando la hoja
+      r.filas.filter(f => f.coincide).forEach(f => { verificados[f.ean] = f.primera || 0; });
+      verif = { estado: 'difiere', filas: r.filas.filter(f => !f.coincide)
+        .map(f => ({ ean: f.ean, opciones: [f.primera || 0, f.segunda || 0], resp: null })) };
+    } else {
+      verif = { estado: 'manual', filas: obs.map(e => ({ ean: e, opciones: [primera(e)], resp: null })) };
+    }
+    pintarVerificacion();
+  }
+  function pendientesVerif() {
+    return verif && verif.filas ? verif.filas.filter(f => f.resp == null).length : (verif && verif.estado === 'confirmando' ? 1 : 0);
+  }
+  function pintarVerificacion() {
+    const caja = document.getElementById('verificacion');
+    const ver = document.getElementById('veredicto');
+    if (!verif) { caja.innerHTML = ''; return; }
+    if (verif.estado === 'confirmando') {
+      caja.innerHTML = `<div class="verif-txt"><span class="mini-sp"></span> Confirmando las observaciones con una 2.ª lectura…</div>`;
+      return;
+    }
+    if (verif.estado === 'ok') {
+      caja.innerHTML = `<div class="verif-ok">${ico('OK')} ${verif.manual ? 'Observaciones verificadas en la hoja.'
+        : 'Confirmado con una 2.ª lectura: las observaciones son correctas.'}</div>`;
+      return;
+    }
+    // difiere / manual: el veredicto pasa a "verifica en la hoja"
+    ver.innerHTML = `${ico('ALERTA')}VERIFICA EN LA HOJA ANTES DE RETIRARTE`;
+    ver.style.background = 'var(--azul)';
+    const n = verif.filas.length;
+    const intro = verif.estado === 'difiere'
+      ? `${n === 1 ? '1 producto se leyó' : n + ' productos se leyeron'} distinto. Mira la columna <b>Un Rcb</b> en la hoja y toca lo que dice:`
+      : `No se pudo hacer la 2.ª lectura. Revisa ${n === 1 ? 'esta observación' : 'cada observación'} en la columna <b>Un Rcb</b> de la hoja:`;
+    caja.innerHTML = `<div class="verif-txt">${intro}</div>` + verif.filas.map((f, k) => {
+      const btns = verif.estado === 'difiere'
+        ? f.opciones.filter((v, i) => f.opciones.indexOf(v) === i).map(v =>
+            `<button class="${f.resp === v ? 'on' : ''}" onclick="responderVerif(${k}, ${v})">Dice ${v}</button>`).join('') +
+          `<button class="${f.resp != null && f.opciones.indexOf(f.resp) < 0 ? 'on' : ''}" onclick="responderVerif(${k}, 'otro')">${f.resp != null && f.opciones.indexOf(f.resp) < 0 ? 'Dice ' + f.resp : 'Otro'}</button>`
+        : `<button class="${f.resp === f.opciones[0] ? 'on' : ''}" onclick="responderVerif(${k}, ${f.opciones[0]})">Sí, dice ${f.opciones[0]}</button>` +
+          `<button class="${f.resp != null && f.resp !== f.opciones[0] ? 'on' : ''}" onclick="responderVerif(${k}, 'otro')">${f.resp != null && f.resp !== f.opciones[0] ? 'Dice ' + f.resp : 'No, dice otro'}</button>`;
+      const preg = verif.estado === 'manual' ? `<div class="preg">La app leyó Recibido ${f.opciones[0]}. ¿La hoja dice ${f.opciones[0]}?</div>` : '';
+      return `<div class="verif-fila ${f.resp != null ? 'lista' : ''}"><div class="nm">${esc(descDe(f.ean))}</div>
+        <div class="ean">EAN ${esc(f.ean)}</div>${preg}<div class="verif-btns">${btns}</div></div>`;
+    }).join('') + (pendientesVerif() ? `<div class="aviso">Falta verificar ${pendientesVerif()} ${pendientesVerif() === 1 ? 'producto' : 'productos'}.</div>` : '');
+  }
+  function responderVerif(k, v) {
+    const f = verif.filas[k];
+    if (v === 'otro') {
+      const t = prompt('¿Qué número dice la hoja en Un Rcb para ' + descDe(f.ean) + '?', '');
+      if (t === null || t.trim() === '' || isNaN(Number(t.replace(',', '.')))) return;
+      v = Number(t.replace(',', '.'));
+    }
+    f.resp = v;
+    if (pendientesVerif()) return pintarVerificacion();
+    aplicarVerificacion();
+  }
+  /* Todas marcadas: se corrige lo leído con lo que dice la hoja y se vuelve a comparar. */
+  async function aplicarVerificacion() {
+    verif.filas.forEach(f => {
+      verificados[f.ean] = f.resp;
+      const mias = leidos.filter(l => limpiarEanCli(l.ean) === f.ean);
+      if (mias.length) { mias.forEach((l, i) => { l.cantidad = i === 0 ? f.resp : 0; l.dudosa = false; }); }
+      else if (f.resp) leidos.push({ ean: f.ean, cantidad: f.resp, descripcion: descDe(f.ean) });
+    });
+    verif = null;
+    await compararDoc(true);
+  }
+  function limpiarEanCli(v) {
+    let e = String(v == null ? '' : v).replace(/\D/g, '');
+    return e.length === 12 ? '0' + e : e;
   }
 
   let detalleAbierto = false;
@@ -918,9 +1038,14 @@
 
   function copiarReporte() {
     const r = ultimo;
+    const pend = pendientesVerif();
+    if (pend && !confirm(`Falta verificar ${pend} ${pend === 1 ? 'producto' : 'productos'} en la hoja. El reporte dirá "SIN VERIFICAR". ¿Copiar igual?`)) return;
     let t = `*Conformidad Plaza Vea* — ${r.doc}\n${r.conforme ? 'TODO CONFORME' : 'CON OBSERVACIONES'}\n`;
+    if (pend) t += `⚠ SIN VERIFICAR: ${pend} ${pend === 1 ? 'producto' : 'productos'} con lectura en duda\n`;
+    else if (verif && verif.estado === 'ok' && !verif.manual) t += `Observaciones confirmadas con 2.ª lectura\n`;
     r.filas.filter(f => f.estado !== 'OK').forEach(f =>
-      t += `\n• ${f.desc}: ${ETQ[f.estado]} (guía ${f.esperado} / recibido ${f.leido})`);
+      t += `\n• ${f.desc}: ${ETQ[f.estado]} (guía ${f.esperado} / recibido ${f.leido})` +
+        (verif && verif.manual && f.ean in verificados ? ' [verificado en la hoja]' : ''));
     r.sinEan.forEach(s => t += `\n• ${s.desc} (cód. ${s.cod}): ENTREGADO ${s.cantidad} ${s.unidad}, NO REGISTRADO, revisar a mano`);
     copiarTexto(t);
   }
