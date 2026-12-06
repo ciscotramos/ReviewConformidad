@@ -295,3 +295,67 @@ test('OCR real: OC 14903391 con el sello "RECIBIDO" encima (cada código con sus
   assert.deepEqual(r[12], ['7750182007818', 12, 12]);  // Powerade Maracuyá: recibido 12
   assert.deepEqual(r[13], ['7750182008617', 36, 0]);   // Frugos 3pack
 });
+
+/* ---------- Segunda lectura de las observaciones ---------- */
+
+const TRIPACK = '7750182009423', POWERADE_MAR = '7750182007818';
+function respuestaGemini(lineas) {
+  return respuesta(200, { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify({ lineas }) }] } }] });
+}
+
+test('2.ª lectura: detecta el corrimiento de filas de la OC 14903391 (Tripack 12 / Powerade 0)', () => {
+  const gs = entornoConDatos({
+    props: { GEMINI_API_KEY: 'g' },
+    fetch: () => respuestaGemini([
+      { oc: '14903391', ean: TRIPACK, un_env: 4, un_rcb: 0, dif: -4 },
+      { oc: '14903391', ean: POWERADE_MAR, un_env: 12, un_rcb: 12, dif: 0 }])
+  });
+  const primera = [{ ean: TRIPACK, cantidad: 12 }, { ean: POWERADE_MAR, cantidad: 0 }];   // lectura corrida
+  const r = gs.confirmarObservaciones([{ b64: 'AAAA', mime: 'image/jpeg', fuente: 'OCR' }],
+    primera, [TRIPACK, POWERADE_MAR], '', '14903391');
+  assert.equal(r.disponible, true);
+  assert.equal(r.confirmado, false);
+  assert.deepEqual(JSON.parse(JSON.stringify(r.filas)), [
+    { ean: TRIPACK, primera: 12, segunda: 0, coincide: false },
+    { ean: POWERADE_MAR, primera: 0, segunda: 12, coincide: false }]);
+});
+
+test('2.ª lectura: confirma cuando ambas lecturas coinciden (un código no visto cuenta como 0)', () => {
+  const gs = entornoConDatos({
+    props: { GEMINI_API_KEY: 'g' },
+    fetch: () => respuestaGemini([{ oc: '1', ean: POWERADE_MAR, un_env: 36, un_rcb: 0, dif: -36 }])
+  });
+  const r = gs.confirmarObservaciones([{ b64: 'AAAA', mime: 'image/jpeg', fuente: 'OCR' }],
+    [{ ean: POWERADE_MAR, cantidad: 0 }], [POWERADE_MAR, EAN_C], '', '1');
+  assert.equal(r.disponible, true);
+  assert.equal(r.confirmado, true);
+});
+
+test('2.ª lectura: si Gemini no está disponible, avisa que no se pudo confirmar', () => {
+  const gs = entornoConDatos({
+    props: { GEMINI_API_KEY: 'g' },
+    fetch: () => respuesta(429, 'RESOURCE_EXHAUSTED per day')
+  });
+  const r = gs.confirmarObservaciones([{ b64: 'AAAA', mime: 'image/jpeg', fuente: 'OCR' }],
+    [{ ean: TRIPACK, cantidad: 12 }], [TRIPACK], '', '1');
+  assert.equal(r.disponible, false);
+  assert.equal(r.confirmado, false);
+  assert.match(r.motivo, /Gemini/);
+});
+
+test('2.ª lectura: si la foto ya la leyó Gemini, usa otro lector (no repite Gemini)', () => {
+  const urls = [];
+  const gs = entornoConDatos({
+    props: { GEMINI_API_KEY: 'g' },
+    fetch: url => { urls.push(url); return respuestaGemini([]); }
+  });
+  const r = gs.confirmarObservaciones([{ b64: 'AAAA', mime: 'image/jpeg', fuente: 'Gemini' }],
+    [{ ean: TRIPACK, cantidad: 12 }], [TRIPACK], '', '1');
+  assert.ok(!urls.some(u => /generativelanguage/.test(u)), 'no vuelve a llamar a Gemini');
+  assert.equal(r.disponible, false);   // sin Claude ni OCR en las pruebas: no hay segundo lector
+});
+
+test('2.ª lectura: exige el PIN', () => {
+  const gs = entornoConDatos({ props: { APP_PIN: '4321' } });
+  assert.throws(() => gs.confirmarObservaciones([], [], [], '0000', '1'), /PIN_/);
+});

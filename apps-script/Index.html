@@ -563,7 +563,7 @@
       while (k < indices.length && !errPin) {
         const i = indices[k++];
         try {
-          resultadosFotos[i] = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN);
+          resultadosFotos[i] = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN, selOc.value);
         } catch (e) {
           if (/PIN_/.test(e.message)) { errPin = e; return; }
           resultadosFotos[i] = { error: e.message };
