@@ -363,15 +363,26 @@
   }
 
   document.getElementById('camara').addEventListener('change', async e => {
-    for (const f of e.target.files) fotos.push(await comprimir(f));
+    const malas = [];
+    for (const f of e.target.files) {
+      try { fotos.push(await comprimir(f)); } catch (x) { malas.push(f.name || 'foto'); }
+    }
     e.target.value = '';
     pintarMiniaturas();
+    if (malas.length) alert('No se pudo abrir ' + (malas.length === 1 ? 'una foto' : malas.length + ' fotos') +
+      '. Tómala de nuevo con la cámara.');
   });
 
+  /* Reduce la foto a 1800 px. Si el celular no puede abrirla (formato raro, archivo dañado),
+     avisa en vez de quedarse esperando para siempre. */
   function comprimir(archivo) {
-    return new Promise(res => {
+    return new Promise((res, rej) => {
       const img = new Image();
+      const src = URL.createObjectURL(archivo);
+      const limpiar = () => { try { URL.revokeObjectURL(src); } catch (x) {} };
+      img.onerror = () => { limpiar(); rej(new Error('No se pudo abrir la foto.')); };
       img.onload = () => {
+        limpiar();
         const max = 1800, k = Math.min(1, max / Math.max(img.width, img.height));
         const c = document.createElement('canvas');
         c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
@@ -379,7 +390,7 @@
         const url = c.toDataURL('image/jpeg', 0.85);
         res({ url, b64: url.split(',')[1], mime: 'image/jpeg' });
       };
-      img.src = URL.createObjectURL(archivo);
+      img.src = src;
     });
   }
 
@@ -596,7 +607,8 @@
     const f = e.target.files[0]; e.target.value = '';
     const i = fotoAReemplazar; fotoAReemplazar = null;
     if (!f || i == null) return;
-    fotos[i] = Object.assign(await comprimir(f), { nueva: true });
+    try { fotos[i] = Object.assign(await comprimir(f), { nueva: true }); }
+    catch (x) { return alert('No se pudo abrir la foto. Tómala de nuevo con la cámara.'); }
     omitidas.delete(i);
     ['secLeidos', 'secResultado', 'barraIA'].forEach(id => document.getElementById(id).classList.add('oculto'));
     leyendo = true;
@@ -734,11 +746,11 @@
     btnO.innerHTML = `<span>${verOtras ? 'Ocultar' : 'Ver'} las otras líneas <span class="n">${sinProb.length} sin problemas</span></span><span>${verOtras ? '▴' : '▾'}</span>`;
     document.getElementById('tablaLeidos').innerHTML = orden.map(i => { const l = leidos[i]; const prob = lineaConProblema(l); return `
       <tr class="${eanOk(l.ean) && cuenta[String(l.ean || '')] < 2 ? '' : 'ean-mal'} ${prob ? '' : 'fila-sin-problema' + (plegar ? ' plegada' : '')}">
-        <td><input type="text" inputmode="numeric" value="${l.ean || ''}"
+        <td><input type="text" inputmode="numeric" value="${esc(l.ean || '')}"
               onchange="leidos[${i}].ean=this.value; pintarLeidos()">
             <div class="aviso"><div>${esc(l.descripcion || l.descripcionFoto || '')}</div>${l.foto ? D('Foto', l.foto) : ''}${l.enviado != null ? D('Pedido', l.enviado) : ''}${cuenta[String(l.ean || '')] > 1 ? '<b style="color:var(--falta)">REPETIDO</b>' : ''}</div></td>
         <td class="${l.cantidad == null || l.dudosa ? 'ean-mal' : ''}"><input type="number" inputmode="numeric"
-              value="${l.cantidad ?? ''}" onchange="leidos[${i}].cantidad=Number(this.value); pintarLeidos()"></td>
+              value="${l.cantidad ?? ''}" onchange="leidos[${i}].cantidad=this.value.trim()==='' ? null : Number(this.value); pintarLeidos()"></td>
         <td><button class="x" onclick="leidos.splice(${i},1); pintarLeidos()">✕</button></td>
       </tr>`; }).join('');
   }
@@ -951,7 +963,7 @@
   }
   function color(e) { return { FALTA:'var(--falta)', SOBRA:'var(--sobra)',
     NO_INGRESADO:'var(--noing)', NO_FACTURADO:'var(--singuia)' }[e] || 'var(--ok)'; }
-  function esc(s) { return String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  function esc(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function err(e) {
     const m = (e && e.message) || String(e);
     if (/PIN_INVALIDO|PIN_BLOQUEADO/.test(m)) {

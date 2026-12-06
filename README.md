@@ -46,6 +46,16 @@ App web para que el transportista de **Ruta Sur S.A.C.** valide en tienda la con
 - **Revisiones**: historial de cada validación.
 - **XML_Procesados**: control de los XML leídos.
 
+## Pruebas automáticas
+
+La lógica de `Code.gs` (lectura de guías XML, lector de OCR, códigos de barras, comparación, PIN) se prueba en la PC sin tocar Google:
+
+```bash
+node --test tests/code.test.js
+```
+
+Solo necesita Node 18 o superior. Conviene correrlas antes de pegar un `Code.gs` nuevo en Apps Script.
+
 ## GitHub Pages
 
 Settings → Pages → *Deploy from a branch* → `main` / `(root)`. El enlace de Pages se usa como URL de la APK.

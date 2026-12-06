@@ -70,7 +70,24 @@ function requierePin() {
 
 /* ---------- Preparación ---------- */
 
+/**
+ * Las funciones sin "_" al final se pueden llamar desde la app web pública con google.script.run.
+ * Las de administración solo deben correr desde el editor: allí el usuario activo es el dueño;
+ * desde la web pública (cualquier usuario, ejecutar como Yo) el usuario activo llega vacío.
+ */
+function soloEditor_() {
+  const activo = Session.getActiveUser().getEmail();
+  if (!activo || activo !== Session.getEffectiveUser().getEmail()) {
+    throw new Error('Esta función solo se ejecuta desde el editor de Apps Script.');
+  }
+}
+
 function setup() {
+  soloEditor_();
+  setup_();
+}
+
+function setup_() {
   const ss = ss_();
   crearHoja_(ss, HOJAS.PRODUCTOS, ['COD_INTERNO', 'EAN', 'DESCRIPCION', 'FACTOR']);
   crearHoja_(ss, HOJAS.DOCUMENTOS, ['FECHA', 'ORDEN_COMPRA', 'GUIA', 'FACTURA',
@@ -87,6 +104,7 @@ function setup() {
  * conductor abre la app las guías ya están cargadas.
  */
 function instalarLecturaAutomatica() {
+  soloEditor_();
   ScriptApp.getProjectTriggers()
     .filter(t => t.getHandlerFunction() === 'sincronizarXmlDrive')
     .forEach(t => ScriptApp.deleteTrigger(t));
@@ -116,7 +134,7 @@ function sincronizarXmlDrive() {
     const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
     if (!idCarpeta) throw new Error('Falta configurar XML_FOLDER_ID en las propiedades del script.');
     const ss = ss_();
-    if (!ss.getSheetByName(HOJAS.PROCESADOS)) setup();
+    if (!ss.getSheetByName(HOJAS.PROCESADOS)) setup_();
     const shP = ss.getSheetByName(HOJAS.PROCESADOS);
 
     const vistos = {};
@@ -250,7 +268,10 @@ function listarOrdenes(fecha, pin) {
   validarPin_(pin);
   // Lee XML nuevos del Drive antes de listar (rápido si no hay nada nuevo).
   try { sincronizarXmlDrive(); }
-  catch (e) { if (/XML_FOLDER_ID/.test(e.message)) throw e; }
+  catch (e) {
+    if (/XML_FOLDER_ID/.test(e.message)) throw e;
+    console.error('No se pudieron leer los XML nuevos del Drive: ' + e.message);
+  }
   const dia = fecha || Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd');
   const ocs = {};
   const { porCod } = mapaProductos_();
@@ -319,11 +340,9 @@ function leerFoto(base64, mime, pin) {
 
   // Orden de lectura: OCR de Drive (gratis) -> Gemini -> Claude (propiedad IA_ORDEN).
   const lectura = leerConIA_(props, prompt, base64, mime || 'image/jpeg');
-  const texto = lectura.texto;
-  let datos = {};
-  try { datos = JSON.parse(extraerJson_(texto)) || {}; } catch (e) { datos = {}; }
-  const lineas = Array.isArray(datos) ? datos : (datos.lineas || []);
-  const num = v => (v === null || v === undefined || v === '' || isNaN(Number(v))) ? null : Number(v);
+  const datos = lectura.datos;
+  const lineas = datos.lineas;
+  const num = numero_;
 
   const { porEan } = mapaProductos_();
   const ocs = [];
@@ -378,13 +397,13 @@ function leerConIA_(props, prompt, base64, mime) {
         if (datos.total_rcb == null && /\btota[l1I]\b/i.test(textoOcr)) {
           guardarFalloOcr_(base64, mime, textoOcr, 'sin número de Total (' + datos.lineas.length + ' filas leídas bien)');
         }
-        return { texto: JSON.stringify(datos), fuente: 'OCR' };
+        return { datos, fuente: 'OCR' };
       }
       if (ia === 'claude') {
         const key = props.getProperty('CLAUDE_API_KEY');
         if (!key) continue;
         const modelo = props.getProperty('CLAUDE_MODEL') || 'claude-haiku-5-5';
-        return { texto: llamarClaude_(key, modelo, prompt, base64, mime), fuente: 'Claude' };
+        return { datos: respuestaIA_(llamarClaude_(key, modelo, prompt, base64, mime)), fuente: 'Claude' };
       }
       if (ia === 'gemini') {
         const key = props.getProperty('GEMINI_API_KEY');
@@ -399,7 +418,11 @@ function leerConIA_(props, prompt, base64, mime) {
           generationConfig: { temperature: 0, responseMimeType: 'application/json' }
         };
         const json = llamarGemini_(key, [modelo, respaldo], cuerpo);
-        return { texto: (((json.candidates || [])[0] || {}).content || {}).parts?.map(p => p.text || '').join('') || '{}', fuente: 'Gemini' };
+        const cand = (json.candidates || [])[0] || {};
+        if (cand.finishReason && cand.finishReason !== 'STOP') {
+          throw new Error('respuesta incompleta (' + cand.finishReason + ').');
+        }
+        return { datos: respuestaIA_((cand.content || {}).parts?.map(p => p.text || '').join('') || ''), fuente: 'Gemini' };
       }
     } catch (e) {
       console.warn('Lector ' + ia + ' falló: ' + e.message);
@@ -539,6 +562,14 @@ function parsearOcrConformidad_(texto) {
   const reNum = /-?\d+[.,]\d{2}/g;                       // "60.001" (LPNs pegado) -> "60.00"
   const esNumLinea = l => /^-?\d+[.,]\d{2}\d?-?$/.test(l);
   const num = s => Number(String(s).replace(',', '.'));
+  // Marca de fin de fila "P146REC01"; el OCR a veces la corta ("P146RE", "P146R") o cambia 6 por 8.
+  const esMarca = l => /^P1\w{2}R(E\w*)?$/i.test(l);
+  const cuadra = t => t[0] != null && t[1] != null && t[2] != null && Math.abs(Math.abs(t[1] - t[0]) - Math.abs(t[2])) < 0.001;
+  // De una lista de números, el primer trío seguido Env, Rcb, Dif que cuadra; si ninguno, los 3 primeros.
+  const trio = arr => {
+    for (let j = 0; j + 2 < arr.length; j++) if (cuadra([arr[j], arr[j + 1], arr[j + 2]])) return [arr[j], arr[j + 1], arr[j + 2]];
+    return [arr[0], arr[1], arr[2]];
+  };
 
   // OC: el número de 8 dígitos que empieza con 1 y más se repite
   const cuentaOc = {};
@@ -552,6 +583,23 @@ function parsearOcrConformidad_(texto) {
   if (idxTotal < 0) idxTotal = lineas.findIndex(l => /\btota[l1I]\s*:/i.test(l));
   const lineasTotal = new Set();
   if (idxTotal >= 0) {
+    // a0) los números de las líneas pegadas antes de "Total:" (Env, Rcb, Dif), aunque traigan el LPNs
+    //     al lado ("-24.00 2") o un solo decimal ("-1320.0"); solo se aceptan si cuadran.
+    const cerca = [];
+    for (let j = idxTotal - 1; j >= 0 && j >= idxTotal - 4; j--) {
+      const l = lineas[j];
+      if (/^\d{1,3}$/.test(l)) continue;                       // LPNs suelto
+      const toks = l.match(/^-?\d+[.,]\d{1,2}(?:\d|-)?(?:\s+-?\d+[.,]\d{1,2}(?:\d|-)?)*(?:\s+\d{1,3})?$/) ? l.match(/-?\d+[.,]\d{1,2}/g) : null;
+      if (!toks) break;
+      cerca.unshift({ j, v: toks.map(num) });
+    }
+    const vals = [].concat(...cerca.map(c => c.v));
+    if (vals.length >= 3) {
+      const t = vals.slice(-3);
+      if (cuadra(t)) { totalEnv = t[0]; totalRcb = t[1]; cerca.forEach(c => lineasTotal.add(c.j)); }
+    }
+  }
+  if (idxTotal >= 0 && totalEnv == null) {
     // a) cada total en su línea, justo antes de "Total:" (Env, Rcb, Dif y LPNs)
     const prev = [];
     for (let j = idxTotal - 1; j >= 0 && prev.length < 4; j--) {
@@ -590,7 +638,7 @@ function parsearOcrConformidad_(texto) {
       // d) "Total" quedó lejos de sus números (el OCR lee la columna izquierda primero):
       //    los totales son los números que vienen justo después de la última marca "P146REC01"
       let ultMarca = -1;
-      lineas.forEach((l, i) => { if (/^P1\w{2}RE[CG]/i.test(l)) ultMarca = i; });
+      lineas.forEach((l, i) => { if (esMarca(l)) ultMarca = i; });
       if (ultMarca >= 0) {
         const sig = [];
         for (let j = ultMarca + 1; j < lineas.length && j <= ultMarca + 8 && sig.length < 3; j++) {
@@ -624,7 +672,7 @@ function parsearOcrConformidad_(texto) {
       const resto = l.slice(l.indexOf(enLinea[0]) + enLinea[0].length).split(reNum)[0].trim();
       if (/[A-Za-z]{3}/.test(resto)) eans[eans.length - 1].desc = resto;
     }
-    if (/^P1\w{2}RE[CG]/i.test(l)) marcas.push(i);
+    if (esMarca(l)) marcas.push(i);
     if (!lineasTotal.has(i) && !/\d{4}-\d{2}-\d{2}/.test(l)) {
       (l.match(reNum) || []).forEach(t => nums.push({ v: num(t), i }));
     }
@@ -653,16 +701,15 @@ function parsearOcrConformidad_(texto) {
     const grupos = []; let desde = -1;
     marcas.forEach(mk => { grupos.push(nums.filter(n => n.i > desde && n.i < mk).map(n => n.v)); desde = mk; });
     const utiles = grupos.filter(g => g.length);
-    if (utiles.length === N) candidatos.push(eans.map((e, k) => [utiles[k][0], utiles[k][1], utiles[k][2]]));
+    if (utiles.length === N) candidatos.push(eans.map((e, k) => trio(utiles[k])));
   }
   // D) cada código con los números de su propia línea o las siguientes (tabla por filas clásica)
   candidatos.push(eans.map((e, k) => {
     const hasta = k + 1 < N ? eans[k + 1].i : (idxTotal >= 0 ? idxTotal : lineas.length);
     const propios = nums.filter(n => n.i >= e.i && n.i < Math.max(hasta, e.i + 1)).map(n => n.v);
-    return [propios[0], propios[1], propios[2]];
+    return trio(propios);
   }));
 
-  const cuadra = t => t[0] != null && t[1] != null && t[2] != null && Math.abs(Math.abs(t[1] - t[0]) - Math.abs(t[2])) < 0.001;
   let mejor = candidatos[0], puntos = -1;
   candidatos.forEach(c => { const p = c.filter(cuadra).length; if (p > puntos) { puntos = p; mejor = c; } });
 
@@ -698,6 +745,28 @@ function calidadOcr_(datos) {
 }
 
 
+/**
+ * Convierte el texto de la IA en { lineas: [...] }. Si el JSON viene roto o sin filas,
+ * lanza error para que leerConIA_ pruebe con la siguiente IA (antes la foto quedaba "vacía").
+ */
+function respuestaIA_(texto) {
+  let datos;
+  try { datos = JSON.parse(extraerJson_(texto)); }
+  catch (e) { throw new Error('devolvió una respuesta que no es JSON válido.'); }
+  if (Array.isArray(datos)) datos = { lineas: datos };
+  if (!datos || !Array.isArray(datos.lineas) || !datos.lineas.length) {
+    throw new Error('no encontró filas de productos en la foto.');
+  }
+  return datos;
+}
+
+/** Número o null; acepta "15,00" y "15.00". */
+function numero_(v) {
+  if (v === null || v === undefined || v === '') return null;
+  const n = Number(String(v).trim().replace(',', '.'));
+  return isNaN(n) ? null : n;
+}
+
 /** Saca el JSON aunque la IA lo envuelva en ```json ... ``` o agregue texto alrededor. */
 function extraerJson_(texto) {
   const t = String(texto || '').replace(/```(?:json)?/gi, '').trim();
@@ -715,10 +784,10 @@ function llamarGemini_(key, modelos, cuerpo) {
   const lista = modelos.filter((m, i) => m && modelos.indexOf(m) === i);
   for (const modelo of lista) {
     const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
-      modelo + ':generateContent?key=' + encodeURIComponent(key);
+      modelo + ':generateContent';
     for (let intento = 0; intento <= esperas.length; intento++) {
       const resp = UrlFetchApp.fetch(url, {
-        method: 'post', contentType: 'application/json',
+        method: 'post', contentType: 'application/json', headers: { 'x-goog-api-key': key },
         payload: JSON.stringify(cuerpo), muteHttpExceptions: true
       });
       const codigo = resp.getResponseCode();
@@ -769,11 +838,11 @@ function comparar(oc, fecha, leidos, pin) {
       return;
     }
     const bultos = Number(r.CANTIDAD) || 0;
-    const cant = bultos * p.factor;
+    const cant = redondear_(bultos * p.factor);
     if (!esperado[p.ean]) esperado[p.ean] = { ean: p.ean, cod, desc: p.desc, esperado: 0,
       bultos: 0, factores: [], unidad: String(r.UNIDAD || '') };
     const e = esperado[p.ean];
-    e.esperado += cant;
+    e.esperado = redondear_(e.esperado + cant);
     e.bultos += bultos;
     if (e.factores.indexOf(p.factor) < 0) e.factores.push(p.factor);
   });
@@ -785,7 +854,7 @@ function comparar(oc, fecha, leidos, pin) {
   (leidos || []).forEach(l => {
     const ean = limpiarEan_(l.ean);
     if (!ean) return;
-    leido[ean] = (leido[ean] || 0) + (Number(l.cantidad) || 0);
+    leido[ean] = redondear_((leido[ean] || 0) + (Number(l.cantidad) || 0));
     if (l.enviado !== null && l.enviado !== undefined && l.enviado !== '')
       enviadoPV[ean] = (enviadoPV[ean] || 0) + Number(l.enviado);
     if (l.descripcion && !descFoto[ean]) descFoto[ean] = String(l.descripcion);
@@ -796,11 +865,11 @@ function comparar(oc, fecha, leidos, pin) {
     const r = leido[e.ean];
     let estado;
     if (r === undefined) estado = 'NO_INGRESADO';
-    else if (r === e.esperado) estado = 'OK';
+    else if (Math.abs(r - e.esperado) < 0.001) estado = 'OK';
     else if (r < e.esperado) estado = 'FALTA';
     else estado = 'SOBRA';
     filas.push({ ean: e.ean, cod: e.cod, desc: e.desc, esperado: e.esperado,
-      leido: r === undefined ? 0 : r, diferencia: (r || 0) - e.esperado, estado,
+      leido: r === undefined ? 0 : r, diferencia: redondear_((r || 0) - e.esperado), estado,
       enviadoPV: enviadoPV[e.ean] === undefined ? null : enviadoPV[e.ean],
       // Detalle de la guía: bultos despachados y factor (si hay un solo factor)
       bultos: e.bultos, factor: e.factores.length === 1 ? e.factores[0] : null, unidadGuia: e.unidad });
@@ -822,16 +891,32 @@ function comparar(oc, fecha, leidos, pin) {
   filas.forEach(f => resumen[f.estado]++);
   const conforme = filas.length > 0 && resumen.OK === filas.length && sinEan.length === 0;
 
-  ss_().getSheetByName(HOJAS.REVISIONES).appendRow([
-    new Date(), oc, guias.join(', '), conforme ? 'CONFORME' : 'CON OBSERVACIONES',
-    resumen.OK, resumen.FALTA, resumen.SOBRA, resumen.NO_INGRESADO, resumen.NO_FACTURADO,
-    JSON.stringify(filas)
-  ]);
+  // El registro no debe impedir que el transportista vea el resultado. Una celda de Sheets
+  // admite 50 000 caracteres: si el detalle es más largo se guardan solo las observaciones.
+  let guardado = true;
+  try {
+    let detalle = JSON.stringify(filas);
+    if (detalle.length > 49000) detalle = JSON.stringify(filas.filter(f => f.estado !== 'OK'));
+    if (detalle.length > 49000) detalle = detalle.slice(0, 48900) + '…(recortado)';
+    ss_().getSheetByName(HOJAS.REVISIONES).appendRow([
+      new Date(), oc, guias.join(', '), conforme ? 'CONFORME' : 'CON OBSERVACIONES',
+      resumen.OK, resumen.FALTA, resumen.SOBRA, resumen.NO_INGRESADO, resumen.NO_FACTURADO,
+      detalle
+    ]);
+  } catch (e) {
+    guardado = false;
+    console.error('No se pudo guardar la revisión de la OC ' + oc + ': ' + e.message);
+  }
 
-  return { filas, resumen, conforme, sinEan, guias };
+  return { filas, resumen, conforme, sinEan, guias, guardado };
 }
 
 /* ---------- Utilidades de código de barras ---------- */
+
+/** Evita ruido de decimales (0.1 * 3 = 0.30000000000000004). */
+function redondear_(n) {
+  return Math.round(Number(n) * 1000) / 1000;
+}
 
 function limpiarEan_(v) {
   let s = String(v == null ? '' : v).replace(/\D/g, '');
@@ -856,6 +941,7 @@ function eanValido_(ean) {
  * Muestra el texto que devuelve Drive y las filas que se arman.
  */
 function probarOcrDrive() {
+  soloEditor_();
   const idCarpeta = PropertiesService.getScriptProperties().getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO;
   const it = DriveApp.getFolderById(idCarpeta).getFiles();
   let foto = null;
@@ -879,6 +965,7 @@ function probarOcrDrive() {
 
 /** Ejecutar a mano: confirma que Claude responde con su clave y modelo. */
 function probarClaude() {
+  soloEditor_();
   const props = PropertiesService.getScriptProperties();
   const key = props.getProperty('CLAUDE_API_KEY');
   const modelo = props.getProperty('CLAUDE_MODEL') || 'claude-haiku-5-5';
@@ -899,14 +986,15 @@ function probarClaude() {
 
 /** Ejecutar a mano: confirma que la clave y el modelo de Gemini responden. */
 function probarGemini() {
+  soloEditor_();
   const props = PropertiesService.getScriptProperties();
   const key = props.getProperty('GEMINI_API_KEY');
   const modelo = props.getProperty('GEMINI_MODEL') || 'gemini-2.5-flash';
   if (!key) { Logger.log('❌ Falta GEMINI_API_KEY en las propiedades del script.'); return; }
   const url = 'https://generativelanguage.googleapis.com/v1beta/models/' +
-    modelo + ':generateContent?key=' + encodeURIComponent(key);
+    modelo + ':generateContent';
   const resp = UrlFetchApp.fetch(url, {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { 'x-goog-api-key': key },
     payload: JSON.stringify({ contents: [{ parts: [{ text: 'Responde solo: OK' }] }] })
   });
   const codigo = resp.getResponseCode();

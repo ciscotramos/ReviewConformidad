@@ -1,0 +1,40 @@
+Compañ:
+Sucursal:
+SPSA
+146
+SPSA PVEA TACNA
+Nombre Proveed:
+AC COMERCIAL DEL PERU SAC
+Não OC
+Nro ASN
+Nro Docto
+Cod Barra
+14893108
+Total:
+ASN14600248196
+7750182008990
+REPORTES RECIBO
+Fecha Salida:
+Fecha Recibo:
+2026-12-04 21:47:38
+Cod Compania:
+SPSA
+Nro Proveed:
+2060313883
+Descrip Artíc
+Un Env
+Un Rcb
+Rep
+Dif
+LPNS Rcb
+Verific
+Us
+Tcb
+POWERADE REHIDRAT MORA PK 6 BT 600 ML
+1800.00 1800.00
+1800.00
+0.00
+1
+P146R
+1800.00 0.00
+1
