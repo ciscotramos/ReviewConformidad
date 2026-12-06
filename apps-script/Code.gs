@@ -562,6 +562,14 @@ function parsearOcrConformidad_(texto) {
   const reNum = /-?\d+[.,]\d{2}/g;                       // "60.001" (LPNs pegado) -> "60.00"
   const esNumLinea = l => /^-?\d+[.,]\d{2}\d?-?$/.test(l);
   const num = s => Number(String(s).replace(',', '.'));
+  // Marca de fin de fila "P146REC01"; el OCR a veces la corta ("P146RE", "P146R") o cambia 6 por 8.
+  const esMarca = l => /^P1\w{2}R(E\w*)?$/i.test(l);
+  const cuadra = t => t[0] != null && t[1] != null && t[2] != null && Math.abs(Math.abs(t[1] - t[0]) - Math.abs(t[2])) < 0.001;
+  // De una lista de números, el primer trío seguido Env, Rcb, Dif que cuadra; si ninguno, los 3 primeros.
+  const trio = arr => {
+    for (let j = 0; j + 2 < arr.length; j++) if (cuadra([arr[j], arr[j + 1], arr[j + 2]])) return [arr[j], arr[j + 1], arr[j + 2]];
+    return [arr[0], arr[1], arr[2]];
+  };
 
   // OC: el número de 8 dígitos que empieza con 1 y más se repite
   const cuentaOc = {};
@@ -575,6 +583,23 @@ function parsearOcrConformidad_(texto) {
   if (idxTotal < 0) idxTotal = lineas.findIndex(l => /\btota[l1I]\s*:/i.test(l));
   const lineasTotal = new Set();
   if (idxTotal >= 0) {
+    // a0) los números de las líneas pegadas antes de "Total:" (Env, Rcb, Dif), aunque traigan el LPNs
+    //     al lado ("-24.00 2") o un solo decimal ("-1320.0"); solo se aceptan si cuadran.
+    const cerca = [];
+    for (let j = idxTotal - 1; j >= 0 && j >= idxTotal - 4; j--) {
+      const l = lineas[j];
+      if (/^\d{1,3}$/.test(l)) continue;                       // LPNs suelto
+      const toks = l.match(/^-?\d+[.,]\d{1,2}(?:\d|-)?(?:\s+-?\d+[.,]\d{1,2}(?:\d|-)?)*(?:\s+\d{1,3})?$/) ? l.match(/-?\d+[.,]\d{1,2}/g) : null;
+      if (!toks) break;
+      cerca.unshift({ j, v: toks.map(num) });
+    }
+    const vals = [].concat(...cerca.map(c => c.v));
+    if (vals.length >= 3) {
+      const t = vals.slice(-3);
+      if (cuadra(t)) { totalEnv = t[0]; totalRcb = t[1]; cerca.forEach(c => lineasTotal.add(c.j)); }
+    }
+  }
+  if (idxTotal >= 0 && totalEnv == null) {
     // a) cada total en su línea, justo antes de "Total:" (Env, Rcb, Dif y LPNs)
     const prev = [];
     for (let j = idxTotal - 1; j >= 0 && prev.length < 4; j--) {
@@ -613,7 +638,7 @@ function parsearOcrConformidad_(texto) {
       // d) "Total" quedó lejos de sus números (el OCR lee la columna izquierda primero):
       //    los totales son los números que vienen justo después de la última marca "P146REC01"
       let ultMarca = -1;
-      lineas.forEach((l, i) => { if (/^P1\w{2}RE[CG]/i.test(l)) ultMarca = i; });
+      lineas.forEach((l, i) => { if (esMarca(l)) ultMarca = i; });
       if (ultMarca >= 0) {
         const sig = [];
         for (let j = ultMarca + 1; j < lineas.length && j <= ultMarca + 8 && sig.length < 3; j++) {
@@ -647,7 +672,7 @@ function parsearOcrConformidad_(texto) {
       const resto = l.slice(l.indexOf(enLinea[0]) + enLinea[0].length).split(reNum)[0].trim();
       if (/[A-Za-z]{3}/.test(resto)) eans[eans.length - 1].desc = resto;
     }
-    if (/^P1\w{2}RE[CG]/i.test(l)) marcas.push(i);
+    if (esMarca(l)) marcas.push(i);
     if (!lineasTotal.has(i) && !/\d{4}-\d{2}-\d{2}/.test(l)) {
       (l.match(reNum) || []).forEach(t => nums.push({ v: num(t), i }));
     }
@@ -676,16 +701,15 @@ function parsearOcrConformidad_(texto) {
     const grupos = []; let desde = -1;
     marcas.forEach(mk => { grupos.push(nums.filter(n => n.i > desde && n.i < mk).map(n => n.v)); desde = mk; });
     const utiles = grupos.filter(g => g.length);
-    if (utiles.length === N) candidatos.push(eans.map((e, k) => [utiles[k][0], utiles[k][1], utiles[k][2]]));
+    if (utiles.length === N) candidatos.push(eans.map((e, k) => trio(utiles[k])));
   }
   // D) cada código con los números de su propia línea o las siguientes (tabla por filas clásica)
   candidatos.push(eans.map((e, k) => {
     const hasta = k + 1 < N ? eans[k + 1].i : (idxTotal >= 0 ? idxTotal : lineas.length);
     const propios = nums.filter(n => n.i >= e.i && n.i < Math.max(hasta, e.i + 1)).map(n => n.v);
-    return [propios[0], propios[1], propios[2]];
+    return trio(propios);
   }));
 
-  const cuadra = t => t[0] != null && t[1] != null && t[2] != null && Math.abs(Math.abs(t[1] - t[0]) - Math.abs(t[2])) < 0.001;
   let mejor = candidatos[0], puntos = -1;
   candidatos.forEach(c => { const p = c.filter(cuadra).length; if (p > puntos) { puntos = p; mejor = c; } });
 

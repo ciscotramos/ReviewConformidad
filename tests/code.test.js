@@ -222,3 +222,57 @@ test('las funciones de administración no se pueden llamar desde la app web púb
   const dueno = entornoConDatos();
   assert.doesNotThrow(() => dueno.setup());
 });
+
+/* ---------- Hojas reales que fallaron en campo (texto del OCR guardado en OCR_Fallidos) ---------- */
+
+const fs = require('fs');
+const path = require('path');
+const ocrReal = nombre => fs.readFileSync(path.join(__dirname, 'ocr', nombre), 'utf8');
+const resumen = d => JSON.parse(JSON.stringify(d.lineas.map(l => [l.ean, l.un_env, l.un_rcb])));
+
+test('OCR real: hoja de 12 filas agrupadas con Total 919/804', () => {
+  const gs = crearEntorno();
+  const d = gs.parsearOcrConformidad_(ocrReal('f04_total919.txt'));
+  assert.equal(d.lineas.length, 12);
+  assert.equal(gs.calidadOcr_(d), 1);
+  assert.equal(d.total_env, 919);
+  assert.equal(d.total_rcb, 804);
+  assert.deepEqual(resumen(d)[8], ['0070847038672', 24, 24]);   // Monster
+});
+
+test('OCR real: una sola fila con el Total pegado (1800) no toma el Total como Dif', () => {
+  const gs = crearEntorno();
+  const d = gs.parsearOcrConformidad_(ocrReal('f05_1fila.txt'));
+  assert.deepEqual(resumen(d), [['7750182008990', 1800, 1800]]);
+  assert.equal(d.lineas[0].dif, 0);
+  assert.equal(gs.calidadOcr_(d), 1);
+});
+
+test('OCR real: marcas de fin de fila cortadas (P146RE, P146R) y dígitos dudosos marcados', () => {
+  const gs = crearEntorno();
+  const d = gs.parsearOcrConformidad_(ocrReal('f07_marcascortas.txt'));
+  assert.equal(d.lineas.length, 14);
+  assert.ok(gs.calidadOcr_(d) >= 0.8, 'el OCR alcanza: no hace falta gastar Gemini');
+  assert.deepEqual(resumen(d)[13], ['7750182495301', 32, 32]);  // última fila (marca "P146R")
+  assert.deepEqual(resumen(d)[3], ['7750182009409', 7, 0]);
+  // filas donde el OCR leyó mal la diferencia ("8.00", "J.00") quedan sin cuadrar para revisarlas
+  assert.equal(d.lineas.filter(l => Math.abs((l.un_rcb - l.un_env) - l.dif) > 0.001 || l.dif == null).length, 2);
+});
+
+test('OCR real: Total con un decimal ("-1320.0 0") y LPNs en otra línea', () => {
+  const gs = crearEntorno();
+  const d = gs.parsearOcrConformidad_(ocrReal('f09_sintotal.txt'));
+  assert.equal(d.lineas.length, 8);
+  assert.equal(gs.calidadOcr_(d), 1);
+  assert.equal(d.total_env, 3388);
+  assert.equal(d.total_rcb, 2068);
+});
+
+test('OCR real: foto con dígitos mal leídos (6 por 8) no se acepta y pasa a Gemini', () => {
+  const gs = crearEntorno();
+  const d = gs.parsearOcrConformidad_(ocrReal('f10_5filas.txt'));
+  assert.equal(d.total_rcb, 192);
+  assert.deepEqual(resumen(d)[0], ['7750182009119', 24, 0]);
+  assert.deepEqual(resumen(d)[4], ['7750182003834', 60, 60]);
+  assert.ok(gs.calidadOcr_(d) < 0.8);
+});
