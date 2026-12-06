@@ -78,6 +78,20 @@
   .pasos-lectura .por-que { font-size:11.5px; color:#8A949A; padding:0 0 6px 24px; border:0; }
   .fotos .mini { position:relative; cursor:zoom-in; }
   button.sec.copiado { background:var(--ok); border-color:var(--ok); color:#fff; transition:background .2s; }
+  .dlg { position:fixed; inset:0; z-index:70; background:rgba(15,28,33,.55); display:flex;
+         align-items:center; justify-content:center; padding:24px; }
+  .dlg-caja { background:#fff; border-radius:16px; width:100%; max-width:360px; padding:20px 18px 14px;
+              box-shadow:0 12px 40px rgba(0,0,0,.25); }
+  .dlg-tit { font-weight:800; font-size:17px; color:var(--azul); margin-bottom:6px; }
+  .dlg-tit:empty { display:none; }
+  .dlg-txt { font-size:15px; line-height:1.4; color:#2b3a40; }
+  .dlg-num { margin-top:12px; width:100%; box-sizing:border-box; font-size:22px; font-weight:700; text-align:center;
+             padding:10px; border:2px solid var(--ok); border-radius:10px; outline:none; }
+  .dlg-area { margin-top:10px; width:100%; box-sizing:border-box; height:140px; font-size:13px; border:1.5px solid #DFE5E3; border-radius:10px; padding:8px; }
+  .dlg-err { color:var(--falta); font-size:13px; min-height:0; margin-top:6px; }
+  .dlg-err:empty { display:none; }
+  .dlg-btns { display:flex; gap:8px; margin-top:16px; }
+  .dlg-btns button { flex:1; width:auto; padding:12px 6px; font-size:15px; }
   .visor { position:fixed; inset:0; z-index:50; background:#0E1A1F; display:flex; flex-direction:column; }
   .visor-top { display:flex; align-items:center; justify-content:space-between; padding:10px 12px; color:#fff;
                font-weight:700; font-size:15px; }
@@ -259,6 +273,19 @@
   </section>
 </main>
 
+<!-- Ventana propia de la app (en lugar de las del navegador, que muestran el enlace de la página) -->
+<div id="dlg" class="dlg oculto" role="dialog" aria-modal="true">
+  <div class="dlg-caja">
+    <div class="dlg-tit" id="dlgTit"></div>
+    <div class="dlg-txt" id="dlgTxt"></div>
+    <input id="dlgNum" class="dlg-num oculto" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off"
+           oninput="this.value=this.value.replace(/[^0-9]/g,'')">
+    <textarea id="dlgArea" class="dlg-area oculto" readonly></textarea>
+    <div class="dlg-err" id="dlgErr"></div>
+    <div class="dlg-btns" id="dlgBtns"></div>
+  </div>
+</div>
+
 <!-- Visor de foto a pantalla completa -->
 <div id="visor" class="visor oculto" onclick="if(event.target===this)cerrarFoto()">
   <div class="visor-top"><span id="visorTit"></span>
@@ -380,8 +407,8 @@
     }
     e.target.value = '';
     pintarMiniaturas();
-    if (malas.length) alert('No se pudo abrir ' + (malas.length === 1 ? 'una foto' : malas.length + ' fotos') +
-      '. Tómala de nuevo con la cámara.');
+    if (malas.length) mensaje('No se pudo abrir ' + (malas.length === 1 ? 'una foto' : malas.length + ' fotos') +
+      '. Tómala de nuevo con la cámara.', 'Foto no válida');
   });
 
   /* Reduce la foto a 1800 px. Si el celular no puede abrirla (formato raro, archivo dañado),
@@ -448,6 +475,44 @@
       return `<div class="${s.st === 'pend' ? 'pend' : ''}">${mk}${s.t}${s.boton || ''}</div>` + (s.porQue ? `<div class="por-que">${s.porQue}</div>` : '');
     }).join('');
   }
+
+  /* ---- Ventanas propias: mensaje, confirmar y pedir un número ----
+     Reemplazan alert/confirm/prompt del navegador, que en la APK muestran el enlace de la página. */
+  let dlgFin = null;
+  function dialogo({ titulo = '', texto = '', tipo = 'mensaje', si = 'Aceptar', no = 'Cancelar', valor = '' }) {
+    if (dlgFin) dlgFin(null);                      // si había otra abierta, se cierra
+    const d = document.getElementById('dlg'), num = document.getElementById('dlgNum'),
+          area = document.getElementById('dlgArea'), errEl = document.getElementById('dlgErr');
+    document.getElementById('dlgTit').textContent = titulo;
+    document.getElementById('dlgTxt').innerHTML = texto;
+    errEl.textContent = '';
+    num.classList.toggle('oculto', tipo !== 'numero'); num.value = tipo === 'numero' ? String(valor) : '';
+    area.classList.toggle('oculto', tipo !== 'copiar'); area.value = tipo === 'copiar' ? valor : '';
+    const btns = [];
+    if (tipo === 'confirmar' || tipo === 'numero') btns.push(`<button class="sec" data-r="no">${esc(no)}</button>`);
+    btns.push(`<button data-r="si">${esc(si)}</button>`);
+    document.getElementById('dlgBtns').innerHTML = btns.join('');
+    d.classList.remove('oculto');
+    return new Promise(ok => {
+      dlgFin = r => { dlgFin = null; d.classList.add('oculto'); ok(r); };
+      document.getElementById('dlgBtns').onclick = e => {
+        const b = e.target.closest('button'); if (!b) return;
+        if (b.dataset.r === 'no') return dlgFin(tipo === 'confirmar' ? false : null);
+        if (tipo === 'numero') {
+          const v = Number(num.value.trim().replace(',', '.'));
+          if (num.value.trim() === '' || isNaN(v) || v < 0) { errEl.textContent = 'Escribe un número válido.'; return num.focus(); }
+          return dlgFin(v);
+        }
+        dlgFin(tipo === 'confirmar' ? true : undefined);
+      };
+      num.onkeydown = e => { if (e.key === 'Enter') document.querySelector('#dlgBtns [data-r="si"]').click(); };
+      if (tipo === 'numero') setTimeout(() => num.focus(), 50);
+      if (tipo === 'copiar') setTimeout(() => { area.focus(); area.select(); }, 50);
+    });
+  }
+  const mensaje = (texto, titulo) => dialogo({ texto: esc(texto), titulo, si: 'Entendido' });
+  const confirmar = (texto, si, titulo) => dialogo({ texto, titulo, tipo: 'confirmar', si: si || 'Sí, continuar' });
+  const pedirNumero = (texto, titulo) => dialogo({ texto, titulo, tipo: 'numero', si: 'Guardar' });
 
   /* ---- Visor de foto: pantalla completa sin salir de la página ---- */
   function verFoto(i) {
@@ -620,7 +685,7 @@
     const i = fotoAReemplazar; fotoAReemplazar = null;
     if (!f || i == null) return;
     try { fotos[i] = Object.assign(await comprimir(f), { nueva: true }); }
-    catch (x) { return alert('No se pudo abrir la foto. Tómala de nuevo con la cámara.'); }
+    catch (x) { return mensaje('No se pudo abrir la foto. Tómala de nuevo con la cámara.', 'Foto no válida'); }
     omitidas.delete(i);
     ['secLeidos', 'secResultado', 'barraIA'].forEach(id => document.getElementById(id).classList.add('oculto'));
     leyendo = true;
@@ -794,9 +859,9 @@
   async function compararDoc(auto) {
     if (auto !== true) autoValidado = false;
     const oc = selOc.value;
-    if (!oc) return alert('Primero elige la orden de compra.');
+    if (!oc) return mensaje('Primero elige la orden de compra.');
     const malos = leidos.filter(l => !eanOk(l.ean) || l.cantidad == null).length;
-    if (auto !== true && malos && !confirm(`Hay ${malos} línea(s) con código o cantidad dudosa. ¿Validar igual?`)) return;
+    if (auto !== true && malos && !(await confirmar(`Hay <b>${malos}</b> ${malos === 1 ? 'línea' : 'líneas'} con código o cantidad dudosa. ¿Validar igual?`, 'Validar igual', 'Líneas dudosas'))) return;
     const bVal = ocupado(document.getElementById('btnValidar'), 'Validando…');
     try {
       ultimo = await llamar('comparar', oc, inpFecha.value,
@@ -888,12 +953,11 @@
         <div class="ean">EAN ${esc(f.ean)}</div>${preg}<div class="verif-btns">${btns}</div></div>`;
     }).join('') + (pendientesVerif() ? `<div class="aviso">Falta verificar ${pendientesVerif()} ${pendientesVerif() === 1 ? 'producto' : 'productos'}.</div>` : '');
   }
-  function responderVerif(k, v) {
+  async function responderVerif(k, v) {
     const f = verif.filas[k];
     if (v === 'otro') {
-      const t = prompt('¿Qué número dice la hoja en Un Rcb para ' + descDe(f.ean) + '?', '');
-      if (t === null || t.trim() === '' || isNaN(Number(t.replace(',', '.')))) return;
-      v = Number(t.replace(',', '.'));
+      v = await pedirNumero(`¿Qué número dice la hoja en <b>Un Rcb</b>?<div class="aviso" style="margin-top:6px">${esc(descDe(f.ean))}</div>`, 'Corregir cantidad');
+      if (v === null) return;
     }
     f.resp = v;
     if (pendientesVerif()) return pintarVerificacion();
@@ -1036,10 +1100,10 @@
     window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
   }
 
-  function copiarReporte() {
+  async function copiarReporte() {
     const r = ultimo;
     const pend = pendientesVerif();
-    if (pend && !confirm(`Falta verificar ${pend} ${pend === 1 ? 'producto' : 'productos'} en la hoja. El reporte dirá "SIN VERIFICAR". ¿Copiar igual?`)) return;
+    if (pend && !(await confirmar(`Falta verificar <b>${pend}</b> ${pend === 1 ? 'producto' : 'productos'} en la hoja. El reporte dirá "SIN VERIFICAR".`, 'Copiar igual', 'Falta verificar'))) return;
     let t = `*Conformidad Plaza Vea* — ${r.doc}\n${r.conforme ? 'TODO CONFORME' : 'CON OBSERVACIONES'}\n`;
     if (pend) t += `⚠ SIN VERIFICAR: ${pend} ${pend === 1 ? 'producto' : 'productos'} con lectura en duda\n`;
     else if (verif && verif.estado === 'ok' && !verif.manual) t += `Observaciones confirmadas con 2.ª lectura\n`;
@@ -1067,7 +1131,8 @@
       let ok = false;
       try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
       document.body.removeChild(ta);
-      if (ok) avisar(); else prompt('Copia el reporte (mantén presionado y elige Copiar):', t);
+      if (ok) avisar(); else dialogo({ tipo: 'copiar', valor: t, titulo: 'Copiar reporte', si: 'Listo',
+        texto: 'Mantén presionado el texto y elige <b>Copiar</b>.' });
     };
     try {
       if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(avisar, respaldo);
@@ -1095,7 +1160,7 @@
       try { localStorage.removeItem('rc_pin'); } catch (x) {}
       PIN = ''; return pedirPin(/BLOQUEADO/.test(m) ? 'Demasiados intentos. Espera 15 minutos.' : 'Ingresa tu PIN otra vez.');
     }
-    alert(m);
+    mensaje(m, 'No se pudo completar');
   }
 </script>
 </body>
