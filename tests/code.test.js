@@ -284,3 +284,14 @@ test('OCR real: Total con los números en otro orden ("-1320.0", "3388.00", "206
   assert.equal(d.total_rcb, 2068);
   assert.deepEqual(resumen(d), [['7750182006958', 15, 15]]);
 });
+
+test('OCR real: OC 14903391 con el sello "RECIBIDO" encima (cada código con sus números)', () => {
+  const gs = crearEntorno();
+  const d = gs.parsearOcrConformidad_(ocrReal('f13_oc14903391_sello.txt'));
+  const r = resumen(d);
+  assert.equal(r.length, 14);
+  assert.deepEqual(r[10], ['7750182009423', 4, 0]);    // Tripack SP+FN+FT KI: recibido 0
+  assert.deepEqual(r[11], ['7750182000222', 72, 0]);   // Sprite 3 L
+  assert.deepEqual(r[12], ['7750182007818', 12, 12]);  // Powerade Maracuyá: recibido 12
+  assert.deepEqual(r[13], ['7750182008617', 36, 0]);   // Frugos 3pack
+});
