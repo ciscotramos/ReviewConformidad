@@ -420,7 +420,7 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado, local) {
     try {
       if (ia === 'mlkit') {
         let filas = '';
-        try { filas = visionAFilas_(JSON.parse(local)); } catch (e) { filas = ''; }
+        try { filas = limpiarNumerosOcr_(visionAFilas_(JSON.parse(local))); } catch (e) { filas = ''; }
         const d = parsearOcrConformidad_(filas);
         const q = d.lineas.length ? calidadOcr_(d) : 0;
         if (!d.lineas.length || q < 0.8) {
@@ -908,7 +908,7 @@ function ocrVision_(base64, props) {
   const json = JSON.parse(cuerpo);
   const r = (json.responses || [])[0] || {};
   if (r.error) throw new Error(r.error.message || 'error al leer la foto.');
-  return { filas: visionAFilas_(json), texto: (r.fullTextAnnotation || {}).text || '' };
+  return { filas: limpiarNumerosOcr_(visionAFilas_(json)), texto: (r.fullTextAnnotation || {}).text || '' };
 }
 
 /**
@@ -976,12 +976,27 @@ function ocrSpace_(base64, mime, props, motor) {
  * y quita marcas sueltas (".", "•", "/", "'") que deja el visto bueno a lapicero.
  */
 function limpiarNumerosOcr_(t) {
-  return String(t || '').split('\n').map(l => l
-    .replace(/(^|\s)-\s+(\d+[.,]\d{2}\b)/g, '$1-$2')
-    .replace(/\b(\d+[.,]\d)[CcOoDQ]\b/g, '$10')
-    .replace(/(\d[.,]\d{2})[€$%°'´`.,]+(?=\s|$)/g, '$1')
-    .replace(/(^|\s)[.•·\/'´`,;:|]+(?=\s|$)/g, '$1')
-    .replace(/\s{2,}/g, ' ').trim()).join('\n');
+  return String(t || '').split('\n').map(l => {
+    l = l
+      .replace(/(^|\s)-\s+(\d+[.,]\d{2}\b)/g, '$1-$2')
+      .replace(/(^|\s)[Oo]([.,]\d{2})(?=\s|$)/g, '$10$2')            // "O.00" / "o.00" -> "0.00"
+      .replace(/\b(\d+[.,]\d)[CcOoDQ]\b/g, '$10')
+      .replace(/\b(\d+[.,])[Oo]{2}\b/g, '$100')                       // "1.OO" -> "1.00"
+      .replace(/(\d[.,]\d{2})[€$%°'´`.,]+(?=\s|$)/g, '$1')
+      .replace(/(^|\s)[.•·\/'´`,;:|*。／～~]+(?=\s|$)/g, '$1');
+    // En una fila con código de barras, después del primer número con decimales (Un Env) los números
+    // enteros que terminan en "00" son decimales sin punto: "000" -> "0.00", "100" -> "1.00", "1200" -> "12.00".
+    // (antes de Un Env no se toca: ahí están los "300 ML" de la descripción)
+    if (/\d{12,13}/.test(l)) {
+      const tk = l.split(/\s+/); let visto = false;
+      for (let i = 0; i < tk.length; i++) {
+        if (/^-?\d+[.,]\d{2}$/.test(tk[i])) { visto = true; continue; }
+        if (visto && /^-?\d{1,4}00$/.test(tk[i]) && tk[i].replace('-', '').length >= 3) tk[i] = tk[i].replace(/(\d{2})$/, '.$1').replace(/^(-?)\./, '$10.');
+      }
+      l = tk.join(' ');
+    }
+    return l.replace(/\s{2,}/g, ' ').trim();
+  }).join('\n');
 }
 
 function ocrDrive_(base64, mime) {
