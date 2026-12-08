@@ -413,6 +413,52 @@
 
   /* Reduce la foto a 1800 px. Si el celular no puede abrirla (formato raro, archivo dañado),
      avisa en vez de quedarse esperando para siempre. */
+  /* Quita el sello "RECIBIDO" y los vistos a lapicero antes de leer la foto. El texto impreso es negro
+     (o amarillento con la luz de noche) y el sello es azul/celeste: se borran los puntos de tono frío que
+     no son muy oscuros y se rellenan con el tono del papel de alrededor. Donde el sello pisa un número,
+     el número (oscuro) se conserva. El resultado va en gris, que es lo que usan los lectores. */
+  function quitarSello(ctx, w, h) {
+    const img = ctx.getImageData(0, 0, w, h), d = img.data, n = w * h;
+    const gris = new Float32Array(n), m = new Uint8Array(n);
+    for (let i = 0, p = 0; i < n; i++, p += 4) {
+      const r = d[p], g = d[p + 1], b = d[p + 2];
+      gris[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+      if ((g + b) / 2 - r > 6 && gris[i] > 70) m[i] = 1;
+    }
+    // se agranda 1 px la zona del sello para no dejar bordes, sin tocar lo muy oscuro
+    const m2 = new Uint8Array(n);
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (m[i] || (x > 0 && m[i - 1]) || (x < w - 1 && m[i + 1]) || (y > 0 && m[i - w]) || (y < h - 1 && m[i + w]))
+        if (gris[i] > 60) m2[i] = 1;
+    }
+    // tono del papel alrededor: promedio de los puntos que no son sello, en una ventana de ±14 px
+    const R = 14, W1 = w + 1;
+    const S = new Float64Array(W1 * (h + 1)), C = new Float64Array(W1 * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let fs = 0, fc = 0;
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x, ok = m2[i] ? 0 : 1;
+        fs += gris[i] * ok; fc += ok;
+        S[(y + 1) * W1 + x + 1] = S[y * W1 + x + 1] + fs;
+        C[(y + 1) * W1 + x + 1] = C[y * W1 + x + 1] + fc;
+      }
+    }
+    const caja = (A, x0, y0, x1, y1) => A[y1 * W1 + x1] - A[y0 * W1 + x1] - A[y1 * W1 + x0] + A[y0 * W1 + x0];
+    let media = 0; for (let i = 0; i < n; i++) media += gris[i]; media /= n;
+    for (let y = 0, p = 0; y < h; y++) for (let x = 0; x < w; x++, p += 4) {
+      const i = y * w + x;
+      let v = gris[i];
+      if (m2[i]) {
+        const x0 = Math.max(0, x - R), x1 = Math.min(w, x + R + 1), y0 = Math.max(0, y - R), y1 = Math.min(h, y + R + 1);
+        const c = caja(C, x0, y0, x1, y1);
+        v = c > 0 ? caja(S, x0, y0, x1, y1) / c : media;
+      }
+      d[p] = d[p + 1] = d[p + 2] = v;
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
   function comprimir(archivo) {
     return new Promise((res, rej) => {
       const img = new Image();
@@ -424,9 +470,12 @@
         const max = 1800, k = Math.min(1, max / Math.max(img.width, img.height));
         const c = document.createElement('canvas');
         c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-        const url = c.toDataURL('image/jpeg', 0.85);
-        res({ url, b64: url.split(',')[1], mime: 'image/jpeg' });
+        const ctx = c.getContext('2d');
+        ctx.drawImage(img, 0, 0, c.width, c.height);
+        const url = c.toDataURL('image/jpeg', 0.85);        // la foto tal cual: es la que se ve en la app
+        let lectura = url;
+        try { quitarSello(ctx, c.width, c.height); lectura = c.toDataURL('image/jpeg', 0.85); } catch (x) {}
+        res({ url, b64: lectura.split(',')[1], mime: 'image/jpeg' });
       };
       img.src = src;
     });
