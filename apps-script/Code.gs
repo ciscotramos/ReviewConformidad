@@ -14,6 +14,8 @@
  *  - VISION_API_KEY (recomendado) clave de Google Cloud Vision. Si está puesta, Vision lee primero
  *                   (arma las filas por la posición de cada palabra) y los demás quedan de respaldo.
  *  - VISION_MAX_DIA (opcional, 60 por defecto) tope de fotos por día para Vision; al pasarlo usa los demás.
+ *  - OCR_SPACE_API_KEY (recomendado, gratis y sin tarjeta: ocr.space/ocrapi) lector con la posición de
+ *                   cada palabra; arma las filas por posición. Va antes del OCR de Drive.
  *  - CLAUDE_API_KEY (opcional, IA de pago, se saca en platform.claude.com)
  *  - CLAUDE_MODEL   (opcional, por defecto claude-haiku-5-5; más preciso: claude-sonnet-5-5)
  *  - GEMINI_API_KEY (IA de respaldo gratuita, se saca en aistudio.google.com)
@@ -408,6 +410,11 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado, local) {
   if (!ordenForzado && local) orden.unshift('mlkit');
   // Con clave de Cloud Vision, Vision lee primero (salvo que IA_ORDEN ya diga dónde va)
   if (!ordenForzado && props.getProperty('VISION_API_KEY') && orden.indexOf('vision') < 0) orden.unshift('vision');
+  // Con clave de OCR.space (gratis), va antes del OCR de Drive
+  if (!ordenForzado && props.getProperty('OCR_SPACE_API_KEY') && orden.indexOf('ocrspace') < 0) {
+    const iDrive = orden.indexOf('drive');
+    orden.splice(iDrive >= 0 ? iDrive : orden.length, 0, 'ocrspace');
+  }
   const errores = [];
   for (const ia of orden) {
     try {
@@ -425,6 +432,23 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado, local) {
           guardarFalloOcr_(base64, mime, filas, 'ML Kit: sin número de Total (' + d.lineas.length + ' filas leídas bien)');
         }
         return { datos: d, fuente: 'ML Kit', textoOcr: filas };
+      }
+      if (ia === 'ocrspace') {
+        if (!props.getProperty('OCR_SPACE_API_KEY')) continue;
+        const o = ocrSpace_(base64, mime, props);
+        const opciones = [o.filas, o.texto].filter(Boolean).map(t => {
+          const d = parsearOcrConformidad_(t); return { t, d, q: d.lineas.length ? calidadOcr_(d) : 0 };
+        }).sort((a, b) => b.q - a.q || b.d.lineas.length - a.d.lineas.length);
+        const mejor = opciones[0];
+        if (!mejor || !mejor.d.lineas.length || mejor.q < 0.8) {
+          const motivo = 'OCR.space: ' + (mejor ? mejor.d.lineas.length : 0) + ' filas, ' + Math.round((mejor ? mejor.q : 0) * 100) + ' % cuadran';
+          guardarFalloOcr_(base64, mime, (o.filas || '') + '\n\n----- texto de OCR.space -----\n' + (o.texto || ''), motivo);
+          throw new Error('no logró leer bien la tabla (' + motivo + ').');
+        }
+        if (mejor.d.total_rcb == null && /\btota[l1I]\b/i.test(mejor.t)) {
+          guardarFalloOcr_(base64, mime, mejor.t, 'OCR.space: sin número de Total (' + mejor.d.lineas.length + ' filas leídas bien)');
+        }
+        return { datos: mejor.d, fuente: 'OCR.space', textoOcr: mejor.t };
       }
       if (ia === 'vision') {
         if (!props.getProperty('VISION_API_KEY')) continue;
@@ -486,7 +510,7 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado, local) {
       }
     } catch (e) {
       console.warn('Lector ' + ia + ' falló: ' + e.message);
-      const nombre = { mlkit: 'ML Kit', vision: 'Vision', drive: 'OCR', gemini: 'Gemini', claude: 'Claude' }[ia] || ia;
+      const nombre = { mlkit: 'ML Kit', vision: 'Vision', ocrspace: 'OCR.space', drive: 'OCR', gemini: 'Gemini', claude: 'Claude' }[ia] || ia;
       errores.push(nombre + ': ' + e.message);
     }
   }
@@ -668,7 +692,7 @@ function confirmarObservaciones(fotos, leidos, observados, pin, oc) {
   const segunda = [];
   try {
     (fotos || []).forEach(f => {
-      const otros = ['gemini', 'claude', 'vision', 'drive'].filter(x => x !== { Vision: 'vision', OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[f.fuente]);   // ML Kit: se relee con los demás
+      const otros = ['gemini', 'claude', 'vision', 'ocrspace', 'drive'].filter(x => x !== { Vision: 'vision', 'OCR.space': 'ocrspace', OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[f.fuente]);   // ML Kit: se relee con los demás
       const r = leerFotoInterna_(f.b64, f.mime, otros, oc);
       r.lineas.forEach(l => segunda.push({ ean: l.ean, cantidad: l.cantidad }));
     });
@@ -770,8 +794,26 @@ function visionAFilas_(resp) {
     });
     return { lineas, hMed };
   };
-  // 1.ª pasada con la dirección de las palabras; luego se corrige la inclinación que muestren las filas largas
+  // 1.ª pasada con la dirección de las palabras; luego se afina la inclinación buscando el ángulo en que
+  // las palabras quedan mejor alineadas en filas (perfil de proyección). Esto corrige fotos algo torcidas
+  // aunque el lector entregue cajas rectas (sin inclinación), como OCR.space.
   let ang = Math.atan2(sy, sx);
+  {
+    const hs = pal.map(p => {
+      const ys = p.v.map(q => q.y), xs = p.v.map(q => q.x);
+      return Math.min(Math.max(...ys) - Math.min(...ys), Math.max(...xs) - Math.min(...xs));
+    }).sort((a, b) => a - b);
+    const paso = Math.max(2, hs[Math.floor(hs.length / 2)] / 3);
+    const cen = pal.map(p => ({ x: p.v.reduce((a, q) => a + q.x, 0) / 4, y: p.v.reduce((a, q) => a + q.y, 0) / 4 }));
+    let mejorA = ang, mejorP = -1;
+    for (let g = -6; g <= 6.001; g += 0.25) {
+      const a = ang + g * Math.PI / 180, c = Math.cos(a), s = Math.sin(a), cub = {};
+      cen.forEach(q => { const k = Math.round((-q.x * s + q.y * c) / paso); cub[k] = (cub[k] || 0) + 1; });
+      let p = 0; for (const k in cub) p += cub[k] * cub[k];
+      if (p > mejorP + 1e-9 || (Math.abs(p - mejorP) < 1e-9 && Math.abs(g) < Math.abs(mejorA - ang) * 180 / Math.PI)) { mejorP = p; mejorA = a; }
+    }
+    ang = mejorA;
+  }
   let { lineas, hMed } = agrupar(ang);
   const pends = lineas.filter(l => l.length >= 4).map(l => {
     const f = l[0], u = l[l.length - 1];
@@ -826,6 +868,47 @@ function ocrVision_(base64, props) {
   const r = (json.responses || [])[0] || {};
   if (r.error) throw new Error(r.error.message || 'error al leer la foto.');
   return { filas: visionAFilas_(json), texto: (r.fullTextAnnotation || {}).text || '' };
+}
+
+/**
+ * Lee la foto con OCR.space (plan gratis: clave por correo, sin tarjeta). Pide el "overlay" con la
+ * posición de cada palabra y que enderece la foto (detectOrientation), y la convierte al mismo formato
+ * de Vision para armar las filas con visionAFilas_. Devuelve { filas, texto }.
+ */
+function ocrSpace_(base64, mime, props) {
+  const key = props.getProperty('OCR_SPACE_API_KEY');
+  if (base64.length * 0.75 > 1000000) throw new Error('la foto pesa más de 1 MB (límite del plan gratis).');
+  const resp = UrlFetchApp.fetch('https://api.ocr.space/parse/image', {
+    method: 'post', muteHttpExceptions: true,
+    headers: { apikey: key },
+    payload: {
+      base64Image: 'data:' + (mime || 'image/jpeg') + ';base64,' + base64,
+      OCREngine: '2', isOverlayRequired: 'true', detectOrientation: 'true', scale: 'true', isTable: 'true'
+    }
+  });
+  const codigo = resp.getResponseCode();
+  const cuerpo = resp.getContentText();
+  if (codigo === 403 || /invalid api ?key/i.test(cuerpo)) throw new Error('la clave OCR_SPACE_API_KEY no es válida.');
+  if (codigo === 429 || /rate limit|maximum.*requests/i.test(cuerpo)) throw new Error('se alcanzó el límite gratis de consultas de hoy.');
+  if (codigo !== 200) { console.warn('OCR.space respondió ' + codigo + ': ' + cuerpo.slice(0, 300)); throw new Error('no respondió bien (' + codigo + ').'); }
+  let j;
+  try { j = JSON.parse(cuerpo); } catch (e) { throw new Error('respuesta no válida.'); }
+  if (j.IsErroredOnProcessing) {
+    const m = [].concat(j.ErrorMessage || []).join(' ') || j.ErrorDetails || 'error al leer la foto';
+    throw new Error(String(m).slice(0, 200));
+  }
+  const r = (j.ParsedResults || [])[0] || {};
+  const words = [];
+  (((r.TextOverlay || {}).Lines) || []).forEach(l => (l.Words || []).forEach(w => {
+    const x = Number(w.Left) || 0, y = Number(w.Top) || 0, an = Number(w.Width) || 0, al = Number(w.Height) || 0;
+    if (!w.WordText) return;
+    words.push({
+      boundingBox: { vertices: [{ x, y }, { x: x + an, y }, { x: x + an, y: y + al }, { x, y: y + al }] },
+      symbols: [{ text: String(w.WordText), property: { detectedBreak: { type: 'SPACE' } } }]
+    });
+  }));
+  const filas = words.length ? visionAFilas_({ responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ paragraphs: [{ words }] }] }] } }] }) : '';
+  return { filas, texto: String(r.ParsedText || '').replace(/\t/g, ' ') };
 }
 
 function ocrDrive_(base64, mime) {
@@ -1326,6 +1409,38 @@ function probarVision() {
     ' %   Total Env/Rcb: ' + datos.total_env + ' / ' + datos.total_rcb);
   datos.lineas.forEach(l => Logger.log(l.ean + '   Env ' + l.un_env + '   Rcb ' + l.un_rcb + '   Dif ' + l.dif + '   ' + l.descripcion));
   Logger.log(calidadOcr_(datos) >= 0.8 && datos.lineas.length ? '✅ Vision leyó bien esta hoja.' : '⚠ Vision no armó bien esta hoja: manda este registro para ajustarlo.');
+}
+
+/**
+ * Ejecutar a mano: lee con OCR.space la foto más reciente de "Lecturas" (o de la carpeta de los XML)
+ * y muestra las filas armadas. Sirve para comprobar que la clave funciona.
+ */
+function probarOcrSpace() {
+  soloEditor_();
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('OCR_SPACE_API_KEY')) { Logger.log('❌ Falta OCR_SPACE_API_KEY en las propiedades del script.'); return; }
+  const padre = DriveApp.getFolderById(props.getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO);
+  const carpetas = [padre]; const sub = padre.getFoldersByName('Lecturas'); if (sub.hasNext()) carpetas.unshift(sub.next());
+  let foto = null;
+  for (const c of carpetas) {
+    const it = c.getFiles();
+    while (it.hasNext()) {
+      const f = it.next();
+      if (/^image\//.test(f.getMimeType()) && (!foto || f.getDateCreated() > foto.getDateCreated())) foto = f;
+    }
+    if (foto) break;
+  }
+  if (!foto) { Logger.log('❌ No hay ninguna foto en "Lecturas" ni en la carpeta de los XML.'); return; }
+  Logger.log('Foto: ' + foto.getName());
+  let o;
+  try { o = ocrSpace_(Utilities.base64Encode(foto.getBlob().getBytes()), foto.getMimeType(), props); }
+  catch (e) { Logger.log('❌ OCR.space: ' + e.message); return; }
+  Logger.log('--- Filas armadas (inicio) ---\n' + o.filas.slice(0, 3000));
+  const datos = parsearOcrConformidad_(o.filas);
+  Logger.log('--- Resultado ---\nFilas: ' + datos.lineas.length + '   Cuadran: ' + Math.round(calidadOcr_(datos) * 100) +
+    ' %   Total Env/Rcb: ' + datos.total_env + ' / ' + datos.total_rcb);
+  datos.lineas.forEach(l => Logger.log(l.ean + '   Env ' + l.un_env + '   Rcb ' + l.un_rcb + '   Dif ' + l.dif + '   ' + l.descripcion));
+  Logger.log(calidadOcr_(datos) >= 0.8 && datos.lineas.length ? '✅ OCR.space leyó bien esta hoja.' : '⚠ OCR.space no armó bien esta hoja: manda este registro para ajustarlo.');
 }
 
 /** Ejecutar a mano: confirma que Claude responde con su clave y modelo. */
