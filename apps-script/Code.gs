@@ -898,17 +898,49 @@ function ocrSpace_(base64, mime, props) {
     throw new Error(String(m).slice(0, 200));
   }
   const r = (j.ParsedResults || [])[0] || {};
-  const words = [];
+  const cajas = [];
   (((r.TextOverlay || {}).Lines) || []).forEach(l => (l.Words || []).forEach(w => {
-    const x = Number(w.Left) || 0, y = Number(w.Top) || 0, an = Number(w.Width) || 0, al = Number(w.Height) || 0;
     if (!w.WordText) return;
-    words.push({
-      boundingBox: { vertices: [{ x, y }, { x: x + an, y }, { x: x + an, y: y + al }, { x, y: y + al }] },
-      symbols: [{ text: String(w.WordText), property: { detectedBreak: { type: 'SPACE' } } }]
-    });
+    const x = Number(w.Left) || 0, y = Number(w.Top) || 0;
+    cajas.push({ t: String(w.WordText), x0: x, y0: y, x1: x + (Number(w.Width) || 0), y1: y + (Number(w.Height) || 0) });
   }));
-  const filas = words.length ? visionAFilas_({ responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ paragraphs: [{ words }] }] }] } }] }) : '';
-  return { filas, texto: String(r.ParsedText || '').replace(/\t/g, ' ') };
+  // OCR.space entrega cajas rectas y a veces NO endereza la foto (texto de costado). Si las palabras
+  // largas son más altas que anchas, el texto corre en vertical: se prueban los dos sentidos de lectura
+  // y se queda el que arma más filas que cuadran.
+  const largas = cajas.filter(c => c.t.length >= 5);
+  const vertical = largas.filter(c => (c.y1 - c.y0) > (c.x1 - c.x0)).length > largas.length / 2;
+  const armar = modo => {
+    const words = cajas.map(c => {
+      const v = modo === 'abajo'   ? [[c.x1, c.y0], [c.x1, c.y1], [c.x0, c.y1], [c.x0, c.y0]]    // se lee hacia abajo
+              : modo === 'arriba'  ? [[c.x0, c.y1], [c.x0, c.y0], [c.x1, c.y0], [c.x1, c.y1]]    // se lee hacia arriba
+              :                      [[c.x0, c.y0], [c.x1, c.y0], [c.x1, c.y1], [c.x0, c.y1]];
+      return { boundingBox: { vertices: v.map(p => ({ x: p[0], y: p[1] })) },
+               symbols: [{ text: c.t, property: { detectedBreak: { type: 'SPACE' } } }] };
+    });
+    return limpiarNumerosOcr_(visionAFilas_({ responses: [{ fullTextAnnotation: { pages: [{ blocks: [{ paragraphs: [{ words }] }] }] } }] }));
+  };
+  let filas = '';
+  if (cajas.length) {
+    const modos = vertical ? ['abajo', 'arriba'] : ['normal'];
+    filas = modos.map(armar).map(t => {
+      const d = parsearOcrConformidad_(t); return { t, n: d.lineas.length, q: d.lineas.length ? calidadOcr_(d) : 0 };
+    }).sort((a, b) => b.q - a.q || b.n - a.n)[0].t;
+  }
+  return { filas, texto: limpiarNumerosOcr_(String(r.ParsedText || '').replace(/\t/g, ' ')) };
+}
+
+/**
+ * Arregla errores típicos del OCR en los números de la tabla, sin inventar cifras:
+ * "- 1.00" -> "-1.00", "1.0C" -> "1.00", "16.00€" -> "16.00", "12.00." -> "12.00",
+ * y quita marcas sueltas (".", "•", "/", "'") que deja el visto bueno a lapicero.
+ */
+function limpiarNumerosOcr_(t) {
+  return String(t || '').split('\n').map(l => l
+    .replace(/(^|\s)-\s+(\d+[.,]\d{2}\b)/g, '$1-$2')
+    .replace(/\b(\d+[.,]\d)[CcOoDQ]\b/g, '$10')
+    .replace(/(\d[.,]\d{2})[€$%°'´`.,]+(?=\s|$)/g, '$1')
+    .replace(/(^|\s)[.•·\/'´`,;:|]+(?=\s|$)/g, '$1')
+    .replace(/\s{2,}/g, ' ').trim()).join('\n');
 }
 
 function ocrDrive_(base64, mime) {
