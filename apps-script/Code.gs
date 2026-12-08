@@ -11,6 +11,9 @@
  *
  * Propiedades del script (Configuración del proyecto > Propiedades):
  *  - IA_ORDEN       (opcional, por defecto "drive,gemini,claude": primero OCR gratis de Drive)
+ *  - VISION_API_KEY (recomendado) clave de Google Cloud Vision. Si está puesta, Vision lee primero
+ *                   (arma las filas por la posición de cada palabra) y los demás quedan de respaldo.
+ *  - VISION_MAX_DIA (opcional, 60 por defecto) tope de fotos por día para Vision; al pasarlo usa los demás.
  *  - CLAUDE_API_KEY (opcional, IA de pago, se saca en platform.claude.com)
  *  - CLAUDE_MODEL   (opcional, por defecto claude-haiku-5-5; más preciso: claude-sonnet-5-5)
  *  - GEMINI_API_KEY (IA de respaldo gratuita, se saca en aistudio.google.com)
@@ -401,9 +404,29 @@ function leerFotoInterna_(base64, mime, ordenForzado, oc) {
 function leerConIA_(props, prompt, base64, mime, ordenForzado) {
   const orden = ordenForzado ||
     (props.getProperty('IA_ORDEN') || 'drive,gemini,claude').toLowerCase().split(',').map(s => s.trim());
+  // Con clave de Cloud Vision, Vision lee primero (salvo que IA_ORDEN ya diga dónde va)
+  if (!ordenForzado && props.getProperty('VISION_API_KEY') && orden.indexOf('vision') < 0) orden.unshift('vision');
   const errores = [];
   for (const ia of orden) {
     try {
+      if (ia === 'vision') {
+        if (!props.getProperty('VISION_API_KEY')) continue;
+        const v = ocrVision_(base64, props);
+        // Se prueba el texto armado por filas y, si sale peor, el orden propio de Vision
+        const opciones = [v.filas, v.texto].filter(Boolean).map(t => {
+          const d = parsearOcrConformidad_(t); return { t, d, q: d.lineas.length ? calidadOcr_(d) : 0 };
+        }).sort((a, b) => b.q - a.q || b.d.lineas.length - a.d.lineas.length);
+        const mejor = opciones[0];
+        if (!mejor || !mejor.d.lineas.length || mejor.q < 0.8) {
+          const motivo = 'Vision: ' + (mejor ? mejor.d.lineas.length : 0) + ' filas, ' + Math.round((mejor ? mejor.q : 0) * 100) + ' % cuadran';
+          guardarFalloOcr_(base64, mime, (v.filas || '') + '\n\n----- orden de Vision -----\n' + (v.texto || ''), motivo);
+          throw new Error('no logró leer bien la tabla (' + motivo + ').');
+        }
+        if (mejor.d.total_rcb == null && /\btota[l1I]\b/i.test(mejor.t)) {
+          guardarFalloOcr_(base64, mime, mejor.t, 'Vision: sin número de Total (' + mejor.d.lineas.length + ' filas leídas bien)');
+        }
+        return { datos: mejor.d, fuente: 'Vision', textoOcr: mejor.t };
+      }
       if (ia === 'drive') {
         const textoOcr = ocrDrive_(base64, mime);
         const datos = parsearOcrConformidad_(textoOcr);
@@ -446,11 +469,11 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado) {
       }
     } catch (e) {
       console.warn('Lector ' + ia + ' falló: ' + e.message);
-      const nombre = { drive: 'OCR', gemini: 'Gemini', claude: 'Claude' }[ia] || ia;
+      const nombre = { vision: 'Vision', drive: 'OCR', gemini: 'Gemini', claude: 'Claude' }[ia] || ia;
       errores.push(nombre + ': ' + e.message);
     }
   }
-  if (!errores.length) throw new Error('No hay ningún lector configurado para las fotos. Agrega GEMINI_API_KEY o CLAUDE_API_KEY en las propiedades del script.');
+  if (!errores.length) throw new Error('No hay ningún lector configurado para las fotos. Agrega VISION_API_KEY, GEMINI_API_KEY o CLAUDE_API_KEY en las propiedades del script.');
   // Mostrar lo que pasó con cada lector, no solo el último
   throw new Error(errores.join(' | '));
 }
@@ -628,7 +651,7 @@ function confirmarObservaciones(fotos, leidos, observados, pin, oc) {
   const segunda = [];
   try {
     (fotos || []).forEach(f => {
-      const otros = ['gemini', 'claude', 'drive'].filter(x => x !== { OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[f.fuente]);
+      const otros = ['gemini', 'claude', 'vision', 'drive'].filter(x => x !== { Vision: 'vision', OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[f.fuente]);
       const r = leerFotoInterna_(f.b64, f.mime, otros, oc);
       r.lineas.forEach(l => segunda.push({ ean: l.ean, cantidad: l.cantidad }));
     });
@@ -672,6 +695,122 @@ function permisoDriveCompleto_() {
  * Sube la foto a Drive convirtiéndola en documento de Google (Drive aplica OCR),
  * exporta el texto y borra el documento temporal.
  */
+/**
+ * Arma el texto de la hoja FILA POR FILA a partir de la respuesta de Cloud Vision, usando la posición
+ * de cada palabra. Funciona aunque la foto esté de costado o un poco torcida: primero se calcula hacia
+ * dónde corre el texto y se "endereza"; luego se juntan en una misma línea las palabras que están a la
+ * misma altura, en orden de izquierda a derecha.
+ */
+function visionAFilas_(resp) {
+  const r = (resp.responses || [resp])[0] || {};
+  const pal = [];
+  ((r.fullTextAnnotation || {}).pages || []).forEach(pg => (pg.blocks || []).forEach(b =>
+    (b.paragraphs || []).forEach(p => (p.words || []).forEach(w => {
+      const v = ((w.boundingBox || {}).vertices || []).map(q => ({ x: q.x || 0, y: q.y || 0 }));
+      if (v.length < 4) return;
+      const syms = w.symbols || [];
+      const texto = syms.map(s => s.text || '').join('');
+      if (!texto) return;
+      const ult = (((syms[syms.length - 1] || {}).property || {}).detectedBreak || {}).type || '';
+      pal.push({ texto, v, espacio: !!ult });
+    }))));
+  if (!pal.length) return '';
+
+  // Dirección del texto: promedio de los vectores esquina1→esquina2 de cada palabra de 3+ letras
+  let sx = 0, sy = 0;
+  pal.forEach(p => {
+    if (p.texto.length < 3) return;
+    const dx = p.v[1].x - p.v[0].x, dy = p.v[1].y - p.v[0].y, n = Math.hypot(dx, dy) || 1;
+    sx += dx / n; sy += dy / n;
+  });
+  const agrupar = ang => {
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const rot = q => ({ x: q.x * c + q.y * s, y: -q.x * s + q.y * c });   // gira -ang
+    pal.forEach(p => {
+      const v = p.v.map(rot);
+      p.x0 = Math.min(v[0].x, v[3].x); p.x1 = Math.max(v[1].x, v[2].x); p.cx = (p.x0 + p.x1) / 2;
+      p.cy = (v[0].y + v[1].y + v[2].y + v[3].y) / 4;
+      const ys = v.map(q => q.y);
+      p.h = Math.max(4, Math.min(Math.max(...ys) - Math.min(...ys), ((v[3].y - v[0].y) + (v[2].y - v[1].y)) / 2 || 99999));
+    });
+    const alturas = pal.map(p => p.h).sort((a, b) => a - b);
+    const hMed = alturas[Math.floor(alturas.length / 2)];
+    // Se recorren las palabras de izquierda a derecha; cada una va a la línea que, siguiendo su propia
+    // inclinación, pasa a su misma altura (así se siguen las filas aunque la hoja esté algo torcida).
+    pal.sort((a, b) => a.x0 - b.x0);
+    const lineas = [];
+    pal.forEach(p => {
+      let mejor = null, dist = Infinity;
+      lineas.forEach(l => {
+        const u = l[l.length - 1];
+        if (u.x1 > p.x0 + hMed) return;                  // se solaparía con la palabra anterior
+        const f = l[0];
+        const pend = l.length > 1 && u.cx - f.cx > hMed * 4 ? (u.cy - f.cy) / (u.cx - f.cx) : 0;
+        const d = Math.abs(u.cy + pend * (p.cx - u.cx) - p.cy);
+        if (d < hMed * 0.6 && d < dist) { dist = d; mejor = l; }
+      });
+      if (mejor) mejor.push(p); else lineas.push([p]);
+    });
+    return { lineas, hMed };
+  };
+  // 1.ª pasada con la dirección de las palabras; luego se corrige la inclinación que muestren las filas largas
+  let ang = Math.atan2(sy, sx);
+  let { lineas, hMed } = agrupar(ang);
+  const pends = lineas.filter(l => l.length >= 4).map(l => {
+    const f = l[0], u = l[l.length - 1];
+    return u.cx - f.cx > hMed * 10 ? (u.cy - f.cy) / (u.cx - f.cx) : null;
+  }).filter(x => x != null).sort((a, b) => a - b);
+  if (pends.length >= 3) {
+    const m = pends[Math.floor(pends.length / 2)];
+    if (Math.abs(m) > 0.005) ({ lineas, hMed } = agrupar(ang + Math.atan(m)));
+  }
+  lineas.forEach(l => { l.cy = l.reduce((a, p) => a + p.cy, 0) / l.length; });
+  lineas.sort((a, b) => a.cy - b.cy);
+  return lineas.map(l => l.map((p, i) => p.texto +
+    (i < l.length - 1 && (p.espacio || l[i + 1].x0 - p.x1 > hMed * 0.25) ? ' ' : '')).join('').trim()).join('\n');
+}
+
+/**
+ * Lee la foto con Google Cloud Vision (DOCUMENT_TEXT_DETECTION). Devuelve { filas, texto }:
+ * filas = la hoja armada fila por fila según la posición de las palabras; texto = el orden propio de Vision.
+ * Respeta un tope diario (VISION_MAX_DIA, 60 por defecto) para no salir nunca de la capa gratuita sin querer.
+ */
+function ocrVision_(base64, props) {
+  const key = props.getProperty('VISION_API_KEY');
+  const tope = Number(props.getProperty('VISION_MAX_DIA')) || 60;
+  const hoy = Utilities.formatDate(new Date(), 'America/Lima', 'yyyy-MM-dd');
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    const uso = String(props.getProperty('VISION_USO') || '').split('|');
+    const n = uso[0] === hoy ? Number(uso[1]) || 0 : 0;
+    if (n >= tope) throw new Error('se llegó al tope de ' + tope + ' fotos de hoy (VISION_MAX_DIA).');
+    props.setProperty('VISION_USO', hoy + '|' + (n + 1));
+  } finally { lock.releaseLock(); }
+
+  const resp = UrlFetchApp.fetch('https://vision.googleapis.com/v1/images:annotate?key=' + encodeURIComponent(key), {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true,
+    payload: JSON.stringify({ requests: [{
+      image: { content: base64 },
+      features: [{ type: 'DOCUMENT_TEXT_DETECTION' }],
+      imageContext: { languageHints: ['es'] }
+    }] })
+  });
+  const codigo = resp.getResponseCode();
+  const cuerpo = resp.getContentText();
+  if (codigo !== 200) {
+    console.warn('Vision respondió ' + codigo + ': ' + cuerpo.slice(0, 300));
+    if (codigo === 403 && /billing/i.test(cuerpo)) throw new Error('falta activar la facturación del proyecto de Google Cloud.');
+    if (codigo === 403 && /not been used|disabled/i.test(cuerpo)) throw new Error('falta habilitar Cloud Vision API en el proyecto.');
+    if (codigo === 400 && /API key/i.test(cuerpo)) throw new Error('la clave VISION_API_KEY no es válida.');
+    if (codigo === 429) throw new Error('se alcanzó el límite de consultas de Vision.');
+    throw new Error('no respondió bien (' + codigo + ').');
+  }
+  const json = JSON.parse(cuerpo);
+  const r = (json.responses || [])[0] || {};
+  if (r.error) throw new Error(r.error.message || 'error al leer la foto.');
+  return { filas: visionAFilas_(json), texto: (r.fullTextAnnotation || {}).text || '' };
+}
+
 function ocrDrive_(base64, mime) {
   const token = ScriptApp.getOAuthToken();
   const limite = 'rc' + Date.now();
@@ -1138,6 +1277,38 @@ function probarOcrDrive() {
     ' %   Total Rcb: ' + datos.total_rcb);
   datos.lineas.forEach(l => Logger.log(l.ean + '   Env ' + l.un_env + '   Rcb ' + l.un_rcb + '   Dif ' + l.dif + '   ' + l.descripcion));
   Logger.log(calidadOcr_(datos) >= 0.8 && datos.lineas.length ? '✅ El OCR sirve para esta foto.' : '⚠ El OCR no armó bien esta hoja: mándale este registro a quien te ayuda a ajustarlo.');
+}
+
+/**
+ * Ejecutar a mano: lee con Cloud Vision la foto más reciente de la carpeta "Lecturas" (o de la carpeta
+ * de los XML) y muestra las filas armadas y el resultado. Sirve para comprobar que la clave funciona.
+ */
+function probarVision() {
+  soloEditor_();
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('VISION_API_KEY')) { Logger.log('❌ Falta VISION_API_KEY en las propiedades del script.'); return; }
+  const padre = DriveApp.getFolderById(props.getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO);
+  const carpetas = [padre]; const sub = padre.getFoldersByName('Lecturas'); if (sub.hasNext()) carpetas.unshift(sub.next());
+  let foto = null;
+  for (const c of carpetas) {
+    const it = c.getFiles();
+    while (it.hasNext()) {
+      const f = it.next();
+      if (/^image\//.test(f.getMimeType()) && (!foto || f.getDateCreated() > foto.getDateCreated())) foto = f;
+    }
+    if (foto) break;
+  }
+  if (!foto) { Logger.log('❌ No hay ninguna foto en "Lecturas" ni en la carpeta de los XML.'); return; }
+  Logger.log('Foto: ' + foto.getName());
+  let v;
+  try { v = ocrVision_(Utilities.base64Encode(foto.getBlob().getBytes()), props); }
+  catch (e) { Logger.log('❌ Vision: ' + e.message); return; }
+  Logger.log('--- Filas armadas por Vision (inicio) ---\n' + v.filas.slice(0, 3000));
+  const datos = parsearOcrConformidad_(v.filas);
+  Logger.log('--- Resultado ---\nFilas: ' + datos.lineas.length + '   Cuadran: ' + Math.round(calidadOcr_(datos) * 100) +
+    ' %   Total Env/Rcb: ' + datos.total_env + ' / ' + datos.total_rcb);
+  datos.lineas.forEach(l => Logger.log(l.ean + '   Env ' + l.un_env + '   Rcb ' + l.un_rcb + '   Dif ' + l.dif + '   ' + l.descripcion));
+  Logger.log(calidadOcr_(datos) >= 0.8 && datos.lineas.length ? '✅ Vision leyó bien esta hoja.' : '⚠ Vision no armó bien esta hoja: manda este registro para ajustarlo.');
 }
 
 /** Ejecutar a mano: confirma que Claude responde con su clave y modelo. */

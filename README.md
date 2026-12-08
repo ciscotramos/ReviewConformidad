@@ -28,6 +28,8 @@ App web para que el transportista de **Ruta Sur S.A.C.** valide en tienda la con
 1. Crea un proyecto en script.google.com y pega `Code.gs` e `Index.html` (el nombre `Index` va con mayúscula).
 2. En **Configuración del proyecto → Propiedades del script**:
    - `IA_ORDEN` (opcional): orden de lectura, por defecto `drive,gemini,claude`.
+   - `VISION_API_KEY` (recomendado): clave de Google Cloud Vision. Si está, Vision lee primero y arma las filas por la posición de cada palabra.
+   - `VISION_MAX_DIA` (opcional): tope de fotos por día para Vision (60 por defecto).
    - `CLAUDE_API_KEY` (opcional, de pago): clave de la API de Claude (platform.claude.com).
    - `CLAUDE_MODEL` (opcional): por defecto `claude-haiku-5-5`; más preciso: `claude-sonnet-5-5`.
    - `GEMINI_API_KEY`: clave de Google AI Studio. Respaldo si el OCR no logra leer la hoja.
