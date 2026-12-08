@@ -825,6 +825,25 @@ function visionAFilas_(resp) {
   }
   lineas.forEach(l => { l.cy = l.reduce((a, p) => a + p.cy, 0) / l.length; });
   lineas.sort((a, b) => a.cy - b.cy);
+
+  // Filas partidas: cuando la hoja está curva o el sello tapa la fila, los números de la derecha
+  // (Rcb, Dif, LPNs, "P146REC01") pueden quedar en una línea aparte, sin código de barras. Se juntan con
+  // la fila vecina que tiene código y le faltan números, y se vuelven a ordenar de izquierda a derecha.
+  const esNum = t => /^-?\d+[.,]\d{2}/.test(t);
+  const tieneEan = l => l.some(p => /\d{12,13}/.test(p.texto));
+  const soloNumeros = l => l.every(p => esNum(p.texto) || /^\d{1,3}$/.test(p.texto) || /^P\d{2,3}RE/i.test(p.texto) || /^[-.•*,]+$/.test(p.texto))
+    && l.some(p => esNum(p.texto));
+  for (let i = 0; i < lineas.length; i++) {
+    const l = lineas[i];
+    if (!l.length || tieneEan(l) || !soloNumeros(l)) continue;
+    const cand = [lineas[i - 1], lineas[i + 1]].filter(v => v && v.length && tieneEan(v) &&
+      v.filter(p => esNum(p.texto)).length < 3 && Math.abs(v.cy - l.cy) < hMed * 2.5);
+    if (!cand.length) continue;
+    const destino = cand.sort((a, b) => Math.abs(a.cy - l.cy) - Math.abs(b.cy - l.cy))[0];
+    destino.push(...l); destino.sort((a, b) => a.x0 - b.x0);
+    l.length = 0;
+  }
+  for (let i = lineas.length - 1; i >= 0; i--) if (!lineas[i].length) lineas.splice(i, 1);
   return lineas.map(l => l.map((p, i) => p.texto +
     (i < l.length - 1 && (p.espacio || l[i + 1].x0 - p.x1 > hMed * 0.25) ? ' ' : '')).join('').trim()).join('\n');
 }
