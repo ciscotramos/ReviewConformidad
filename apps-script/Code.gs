@@ -435,11 +435,20 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado, local) {
       }
       if (ia === 'ocrspace') {
         if (!props.getProperty('OCR_SPACE_API_KEY')) continue;
-        const o = ocrSpace_(base64, mime, props);
-        const opciones = [o.filas, o.texto].filter(Boolean).map(t => {
-          const d = parsearOcrConformidad_(t); return { t, d, q: d.lineas.length ? calidadOcr_(d) : 0 };
-        }).sort((a, b) => b.q - a.q || b.d.lineas.length - a.d.lineas.length);
-        const mejor = opciones[0];
+        // Motores de OCR.space a probar, en orden (propiedad OCR_SPACE_MOTOR, por defecto "2,1"): si el
+        // primero no arma bien la tabla, se prueba el siguiente y se queda el mejor resultado.
+        const motores = String(props.getProperty('OCR_SPACE_MOTOR') || '2,1').split(',').map(x => x.trim()).filter(Boolean);
+        let o = { filas: '', texto: '' }, mejor = null, errMotor = null;
+        for (const m of motores) {
+          let oo;
+          try { oo = ocrSpace_(base64, mime, props, m); } catch (e) { errMotor = e; continue; }
+          const op = [oo.filas, oo.texto].filter(Boolean).map(t => {
+            const d = parsearOcrConformidad_(t); return { t, d, q: d.lineas.length ? calidadOcr_(d) : 0, m };
+          }).sort((a, b) => b.q - a.q || b.d.lineas.length - a.d.lineas.length)[0];
+          if (op && (!mejor || op.q > mejor.q || (op.q === mejor.q && op.d.lineas.length > mejor.d.lineas.length))) { mejor = op; o = oo; }
+          if (mejor && mejor.q >= 0.8 && mejor.d.lineas.length) break;
+        }
+        if (!mejor && errMotor) throw errMotor;
         if (!mejor || !mejor.d.lineas.length || mejor.q < 0.8) {
           const motivo = 'OCR.space: ' + (mejor ? mejor.d.lineas.length : 0) + ' filas, ' + Math.round((mejor ? mejor.q : 0) * 100) + ' % cuadran';
           guardarFalloOcr_(base64, mime, (o.filas || '') + '\n\n----- texto de OCR.space -----\n' + (o.texto || ''), motivo);
@@ -448,7 +457,7 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado, local) {
         if (mejor.d.total_rcb == null && /\btota[l1I]\b/i.test(mejor.t)) {
           guardarFalloOcr_(base64, mime, mejor.t, 'OCR.space: sin número de Total (' + mejor.d.lineas.length + ' filas leídas bien)');
         }
-        return { datos: mejor.d, fuente: 'OCR.space', textoOcr: mejor.t };
+        return { datos: mejor.d, fuente: 'OCR.space', textoOcr: '[motor ' + mejor.m + ']\n' + mejor.t };
       }
       if (ia === 'vision') {
         if (!props.getProperty('VISION_API_KEY')) continue;
@@ -907,7 +916,7 @@ function ocrVision_(base64, props) {
  * posición de cada palabra y que enderece la foto (detectOrientation), y la convierte al mismo formato
  * de Vision para armar las filas con visionAFilas_. Devuelve { filas, texto }.
  */
-function ocrSpace_(base64, mime, props) {
+function ocrSpace_(base64, mime, props, motor) {
   const key = props.getProperty('OCR_SPACE_API_KEY');
   if (base64.length * 0.75 > 1000000) throw new Error('la foto pesa más de 1 MB (límite del plan gratis).');
   const resp = UrlFetchApp.fetch('https://api.ocr.space/parse/image', {
@@ -915,7 +924,7 @@ function ocrSpace_(base64, mime, props) {
     headers: { apikey: key },
     payload: {
       base64Image: 'data:' + (mime || 'image/jpeg') + ';base64,' + base64,
-      OCREngine: '2', isOverlayRequired: 'true', detectOrientation: 'true', scale: 'true', isTable: 'true'
+      OCREngine: String(motor || 2), isOverlayRequired: 'true', detectOrientation: 'true', scale: 'true', isTable: 'true'
     }
   });
   const codigo = resp.getResponseCode();
@@ -1505,6 +1514,35 @@ function probarOcrSpace() {
     ' %   Total Env/Rcb: ' + datos.total_env + ' / ' + datos.total_rcb);
   datos.lineas.forEach(l => Logger.log(l.ean + '   Env ' + l.un_env + '   Rcb ' + l.un_rcb + '   Dif ' + l.dif + '   ' + l.descripcion));
   Logger.log(calidadOcr_(datos) >= 0.8 && datos.lineas.length ? '✅ OCR.space leyó bien esta hoja.' : '⚠ OCR.space no armó bien esta hoja: manda este registro para ajustarlo.');
+}
+
+/**
+ * Ejecutar a mano: compara los motores 1, 2 y 3 de OCR.space con la foto más reciente de "OCR fallidos"
+ * (o de "Lecturas") y muestra cuántas filas arma cada uno y cuántas cuadran. Sirve para elegir el motor.
+ */
+function compararMotoresOcrSpace() {
+  soloEditor_();
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('OCR_SPACE_API_KEY')) { Logger.log('❌ Falta OCR_SPACE_API_KEY.'); return; }
+  const padre = DriveApp.getFolderById(props.getProperty('XML_FOLDER_ID') || XML_FOLDER_ID_DEFECTO);
+  let foto = null;
+  for (const nombre of ['OCR fallidos', 'Lecturas']) {
+    const it = padre.getFoldersByName(nombre); if (!it.hasNext()) continue;
+    const fs = it.next().getFiles();
+    while (fs.hasNext()) { const f = fs.next(); if (/^image\//.test(f.getMimeType()) && (!foto || f.getDateCreated() > foto.getDateCreated())) foto = f; }
+    if (foto) break;
+  }
+  if (!foto) { Logger.log('❌ No hay fotos.'); return; }
+  Logger.log('Foto: ' + foto.getName());
+  const b64 = Utilities.base64Encode(foto.getBlob().getBytes());
+  ['1', '2', '3'].forEach(m => {
+    try {
+      const o = ocrSpace_(b64, foto.getMimeType(), props, m);
+      const d = parsearOcrConformidad_(o.filas);
+      Logger.log('Motor ' + m + ': ' + d.lineas.length + ' filas, ' + Math.round((d.lineas.length ? calidadOcr_(d) : 0) * 100) + ' % cuadran.  Rcb: ' +
+        d.lineas.map(l => l.un_rcb).join(', '));
+    } catch (e) { Logger.log('Motor ' + m + ': ❌ ' + e.message); }
+  });
 }
 
 /** Ejecutar a mano: confirma que Claude responde con su clave y modelo. */
