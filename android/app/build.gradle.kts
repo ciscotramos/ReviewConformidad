@@ -15,8 +15,23 @@ android {
         versionName = "1.2"
     }
 
+    // Firma para GitHub Actions: la clave llega por variables de entorno (secretos del repositorio).
+    // En Android Studio no se usa: ahí se firma con "Generate Signed App Bundle / APK".
+    val firmaArchivo = System.getenv("FIRMA_ARCHIVO")
+    signingConfigs {
+        if (firmaArchivo != null) {
+            create("release") {
+                storeFile = file(firmaArchivo)
+                storePassword = System.getenv("FIRMA_CLAVE")
+                keyAlias = System.getenv("FIRMA_ALIAS")
+                keyPassword = System.getenv("FIRMA_CLAVE_ALIAS")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (firmaArchivo != null) signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
