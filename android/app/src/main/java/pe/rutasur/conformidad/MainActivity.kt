@@ -3,11 +3,14 @@ package pe.rutasur.conformidad
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.util.Base64
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -24,7 +27,14 @@ import androidx.core.content.FileProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.TimeUnit
 
 /**
  * Review Conformidad — Ruta Sur S.A.C.
@@ -41,6 +51,59 @@ class MainActivity : AppCompatActivity() {
     private var ultimoAtras = 0L
     private var avisoSalir: Toast? = null
     private var cameraUri: Uri? = null
+
+    // Lector de texto de Google (ML Kit) que corre en el celular: gratis, sin internet.
+    private val lector by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+
+    /**
+     * La página llama a ReviewLector.leer(fotoBase64) y recibe cada palabra con su posición, en el
+     * mismo formato que Google Cloud Vision, para que el servidor arme las filas por posición.
+     * Se prueba la foto derecha y girada (las hojas suelen fotografiarse de costado) y se queda con
+     * el giro que encuentra más códigos de barras. Si algo falla devuelve "" y la app usa los otros lectores.
+     */
+    inner class LectorTexto {
+        @JavascriptInterface
+        fun disponible(): Boolean = true
+
+        @JavascriptInterface
+        fun leer(base64: String): String {
+            return try {
+                val bytes = Base64.decode(base64.substringAfter(","), Base64.DEFAULT)
+                val foto = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return ""
+                var mejor: JSONArray? = null
+                var mejorCodigos = -1
+                var mejorGiro = 0
+                val codigo = Regex("\\d{12,13}")
+                for (giro in intArrayOf(0, 90, 270, 180)) {
+                    val texto = Tasks.await(lector.process(InputImage.fromBitmap(foto, giro)), 20, TimeUnit.SECONDS)
+                    val palabras = JSONArray()
+                    var codigos = 0
+                    for (bloque in texto.textBlocks) for (linea in bloque.lines) for (pal in linea.elements) {
+                        val esquinas = pal.cornerPoints ?: continue
+                        if (esquinas.size < 4) continue
+                        val v = JSONArray()
+                        for (p in esquinas) v.put(JSONObject().put("x", p.x).put("y", p.y))
+                        val simbolo = JSONObject().put("text", pal.text)
+                            .put("property", JSONObject().put("detectedBreak", JSONObject().put("type", "SPACE")))
+                        palabras.put(JSONObject().put("boundingBox", JSONObject().put("vertices", v))
+                            .put("symbols", JSONArray().put(simbolo)))
+                        if (codigo.containsMatchIn(pal.text)) codigos++
+                    }
+                    if (codigos > mejorCodigos) { mejorCodigos = codigos; mejor = palabras; mejorGiro = giro }
+                    if (codigos >= 3) break           // ya está derecha: no hace falta probar otros giros
+                }
+                val palabras = mejor ?: return ""
+                val pagina = JSONObject().put("blocks", JSONArray().put(
+                    JSONObject().put("paragraphs", JSONArray().put(JSONObject().put("words", palabras)))))
+                JSONObject().put("lector", "mlkit").put("giro", mejorGiro)
+                    .put("responses", JSONArray().put(JSONObject().put("fullTextAnnotation",
+                        JSONObject().put("pages", JSONArray().put(pagina)))))
+                    .toString()
+            } catch (e: Exception) {
+                ""
+            }
+        }
+    }
 
     // Resultado de la cámara: devuelve la foto tomada a la página.
     private val takePicture = registerForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -93,6 +156,9 @@ class MainActivity : AppCompatActivity() {
             builtInZoomControls = false
             displayZoomControls = false
         }
+        // Lector de texto del celular disponible para la página (también dentro del marco de Apps Script)
+        webView.addJavascriptInterface(LectorTexto(), "ReviewLector")
+
         // La app de Apps Script va dentro de un marco en GitHub Pages: necesita cookies de terceros.
         CookieManager.getInstance().apply {
             setAcceptCookie(true)

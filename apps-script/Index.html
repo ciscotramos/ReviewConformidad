@@ -631,6 +631,17 @@
   }
 
   /* Lee las fotos indicadas (hasta 3 a la vez). Devuelve un error de PIN si lo hubo. */
+  /* En la APK, el lector de Google del celular (ML Kit, gratis y sin internet) lee la foto y devuelve
+     cada palabra con su posición; el servidor arma las filas con eso. En el navegador no existe y se
+     usan los lectores del servidor. */
+  function leerEnCelular(f) {
+    try {
+      if (!window.ReviewLector || typeof ReviewLector.leer !== 'function') return '';
+      const r = ReviewLector.leer(f.b64);
+      return r && r.length < 1500000 ? r : '';
+    } catch (e) { return ''; }
+  }
+
   async function leerFotos(indices, bLeer) {
     let k = 0, listas = 0, errPin = null;
     indices.forEach(i => { resultadosFotos[i] = { leyendo: true }; });
@@ -639,7 +650,9 @@
       while (k < indices.length && !errPin) {
         const i = indices[k++];
         try {
-          resultadosFotos[i] = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN, selOc.value);
+          // pausa corta para que la pantalla se actualice antes de leer en el celular
+          const local = await new Promise(r => setTimeout(() => r(leerEnCelular(fotos[i])), 30));
+          resultadosFotos[i] = await llamar('leerFoto', fotos[i].b64, fotos[i].mime, PIN, selOc.value, local);
         } catch (e) {
           if (/PIN_/.test(e.message)) { errPin = e; return; }
           resultadosFotos[i] = { error: e.message };

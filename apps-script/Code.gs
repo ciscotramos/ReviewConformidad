@@ -322,9 +322,9 @@ function mapaProductos_() {
 /* ---------- Lectura de la foto con IA ---------- */
 
 /** La app lo llama por cada foto. oc (opcional) es la orden elegida, solo para el registro. */
-function leerFoto(base64, mime, pin, oc) {
+function leerFoto(base64, mime, pin, oc, local) {
   validarPin_(pin);
-  return leerFotoInterna_(base64, mime, null, oc);
+  return leerFotoInterna_(base64, mime, null, oc, local);
 }
 
 function promptConformidad_() {
@@ -355,11 +355,11 @@ function promptConformidad_() {
  * para la segunda lectura; si no se da, se usa IA_ORDEN. Cada lectura se guarda (foto y texto) para
  * poder revisar después cualquier caso.
  */
-function leerFotoInterna_(base64, mime, ordenForzado, oc) {
+function leerFotoInterna_(base64, mime, ordenForzado, oc, local) {
   const props = PropertiesService.getScriptProperties();
   mime = mime || 'image/jpeg';
-  // Orden de lectura: OCR de Drive (gratis) -> Gemini -> Claude (propiedad IA_ORDEN).
-  const lectura = leerConIA_(props, promptConformidad_(), base64, mime, ordenForzado);
+  // Orden de lectura: lector del celular (APK) -> Vision -> OCR de Drive -> Gemini -> Claude.
+  const lectura = leerConIA_(props, promptConformidad_(), base64, mime, ordenForzado, local);
   guardarLectura_(base64, mime, oc, lectura.fuente + (ordenForzado ? ' (2.ª lectura)' : ''),
     lectura.textoOcr || JSON.stringify(lectura.datos));
   const datos = lectura.datos;
@@ -401,14 +401,31 @@ function leerFotoInterna_(base64, mime, ordenForzado, oc) {
  * El OCR de Drive solo se acepta si al menos el 80 % de las filas cuadran (Rcb − Env = Dif);
  * si no, pasa a la siguiente opción.
  */
-function leerConIA_(props, prompt, base64, mime, ordenForzado) {
-  const orden = ordenForzado ||
-    (props.getProperty('IA_ORDEN') || 'drive,gemini,claude').toLowerCase().split(',').map(s => s.trim());
+function leerConIA_(props, prompt, base64, mime, ordenForzado, local) {
+  const orden = (ordenForzado ||
+    (props.getProperty('IA_ORDEN') || 'drive,gemini,claude').toLowerCase().split(',').map(s => s.trim())).slice();
+  // La APK ya leyó la foto en el celular (ML Kit, gratis): se intenta primero con esas palabras y sus posiciones
+  if (!ordenForzado && local) orden.unshift('mlkit');
   // Con clave de Cloud Vision, Vision lee primero (salvo que IA_ORDEN ya diga dónde va)
   if (!ordenForzado && props.getProperty('VISION_API_KEY') && orden.indexOf('vision') < 0) orden.unshift('vision');
   const errores = [];
   for (const ia of orden) {
     try {
+      if (ia === 'mlkit') {
+        let filas = '';
+        try { filas = visionAFilas_(JSON.parse(local)); } catch (e) { filas = ''; }
+        const d = parsearOcrConformidad_(filas);
+        const q = d.lineas.length ? calidadOcr_(d) : 0;
+        if (!d.lineas.length || q < 0.8) {
+          const motivo = 'ML Kit: ' + d.lineas.length + ' filas, ' + Math.round(q * 100) + ' % cuadran';
+          guardarFalloOcr_(base64, mime, filas, motivo);
+          throw new Error('no logró leer bien la tabla (' + motivo + ').');
+        }
+        if (d.total_rcb == null && /\btota[l1I]\b/i.test(filas)) {
+          guardarFalloOcr_(base64, mime, filas, 'ML Kit: sin número de Total (' + d.lineas.length + ' filas leídas bien)');
+        }
+        return { datos: d, fuente: 'ML Kit', textoOcr: filas };
+      }
       if (ia === 'vision') {
         if (!props.getProperty('VISION_API_KEY')) continue;
         const v = ocrVision_(base64, props);
@@ -469,7 +486,7 @@ function leerConIA_(props, prompt, base64, mime, ordenForzado) {
       }
     } catch (e) {
       console.warn('Lector ' + ia + ' falló: ' + e.message);
-      const nombre = { vision: 'Vision', drive: 'OCR', gemini: 'Gemini', claude: 'Claude' }[ia] || ia;
+      const nombre = { mlkit: 'ML Kit', vision: 'Vision', drive: 'OCR', gemini: 'Gemini', claude: 'Claude' }[ia] || ia;
       errores.push(nombre + ': ' + e.message);
     }
   }
@@ -651,7 +668,7 @@ function confirmarObservaciones(fotos, leidos, observados, pin, oc) {
   const segunda = [];
   try {
     (fotos || []).forEach(f => {
-      const otros = ['gemini', 'claude', 'vision', 'drive'].filter(x => x !== { Vision: 'vision', OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[f.fuente]);
+      const otros = ['gemini', 'claude', 'vision', 'drive'].filter(x => x !== { Vision: 'vision', OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[f.fuente]);   // ML Kit: se relee con los demás
       const r = leerFotoInterna_(f.b64, f.mime, otros, oc);
       r.lineas.forEach(l => segunda.push({ ean: l.ean, cantidad: l.cantidad }));
     });
