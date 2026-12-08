@@ -796,6 +796,22 @@ function parsearOcrConformidad_(texto) {
       }
     }
     if (totalEnv == null) {
+      // c2) después de "Total:" con varios números en una misma línea ("1571.00" / "1415.00 -156.00 2"):
+      //     se juntan los números de las líneas que solo tienen números y se toma Env, Rcb, Dif si cuadran
+      const vals = [], usadas = [];
+      for (let j = idxTotal + 1; j < lineas.length && j <= idxTotal + 4 && vals.length < 3; j++) {
+        const l = lineas[j];
+        if (!/^[\s\d.,-]+$/.test(l)) { if (vals.length) break; else continue; }
+        const toks = l.match(/-?\d+[.,]\d{1,2}/g) || [];
+        if (!toks.length) continue;                 // LPNs suelto
+        toks.forEach(t => vals.push(num(t))); usadas.push(j);
+      }
+      if (vals.length >= 3 && cuadra(vals.slice(0, 3)) || vals.length === 2) {
+        totalEnv = vals[0]; totalRcb = vals[1];
+        usadas.forEach(j => lineasTotal.add(j));
+      }
+    }
+    if (totalEnv == null) {
       // d) "Total" quedó lejos de sus números (el OCR lee la columna izquierda primero):
       //    los totales son los números que vienen justo después de la última marca "P146REC01"
       let ultMarca = -1;
