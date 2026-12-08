@@ -953,19 +953,44 @@
       verif = ultimo.filas.some(f => f.estado !== 'OK') || Object.keys(verificados).length ? { estado: 'ok', manual: true } : null;
       return pintarVerificacion();
     }
-    verif = { estado: 'confirmando' };
+    let saltarYa;
+    verif = { estado: 'confirmando', saltar: new Promise((_, mal) => { saltarYa = () => mal(new Error('saltado')); }) };
+    verif.saltarYa = saltarYa; verif.saltar.catch(() => {});
     pintarVerificacion();
-    const usadas = fotos.map((f, i) => ({ f, r: resultadosFotos[i], i }))
-      .filter(x => x.r && !x.r.error && !omitidas.has(x.i))
-      .map(x => ({ b64: x.f.b64, mime: x.f.mime, fuente: x.r.fuente }));
+    // Solo se vuelven a leer las fotos donde aparece alguna observación (si una observación no aparece
+    // en ninguna foto, se releen todas). Se leen varias a la vez y con un tiempo máximo.
+    const sinCeros = e => String(e || '').replace(/\D/g, '').replace(/^0+/, '');
+    const obsN = obs.map(sinCeros);
+    const validas = fotos.map((f, i) => ({ f, r: resultadosFotos[i], i }))
+      .filter(x => x.r && !x.r.error && !omitidas.has(x.i));
+    const conObs = validas.filter(x => (x.r.lineas || []).some(l => obsN.includes(sinCeros(l.ean))));
+    const aparecen = new Set([].concat(...conObs.map(x => (x.r.lineas || []).map(l => sinCeros(l.ean)))));
+    const usadas = obsN.every(e => aparecen.has(e)) ? conObs : validas;
+    const intento = verif.intento = (verif.intento || 0) + 1;
     let r;
     try {
-      r = usadas.length ? await llamar('confirmarObservaciones', usadas,
-        leidos.map(l => ({ ean: l.ean, cantidad: l.cantidad })), obs, PIN, selOc.value) : { disponible: false };
+      if (!usadas.length) throw new Error('sin fotos');
+      let k = 0; const segunda = [];
+      const trabajar = async () => {
+        while (k < usadas.length) {
+          const x = usadas[k++];
+          const res = await llamar('segundaLectura', x.f.b64, x.f.mime, x.r.fuente, PIN, selOc.value);
+          segunda.push(...res.lineas);
+        }
+      };
+      const limite = new Promise((_, mal) => setTimeout(() => mal(new Error('tiempo')), 120000));
+      await Promise.race([Promise.all([trabajar(), trabajar(), trabajar()]), limite, verif.saltar]);
+      // misma comparación que contrastarLecturas_ del servidor
+      const suma = lista => { const m = {}; lista.forEach(l => { const e = sinCeros(l.ean); if (e) m[e] = Math.round(((m[e] || 0) + (Number(l.cantidad) || 0)) * 1000) / 1000; }); return m; };
+      const a = suma(leidos), b2 = suma(segunda);
+      const filas = obs.map((e, i) => { const n = obsN[i]; const p = n in a ? a[n] : null, q = n in b2 ? b2[n] : null;
+        return { ean: e, primera: p, segunda: q, coincide: Math.abs((p || 0) - (q || 0)) < 0.001 }; });
+      r = { disponible: true, confirmado: filas.every(f => f.coincide), filas };
     } catch (e) {
       if (/PIN_/.test(e.message)) return err(e);
       r = { disponible: false, motivo: e.message };
     }
+    if (!verif || verif.intento !== intento) return;      // el transportista ya eligió verificar a mano
     const primera = ean => { const f = ultimo.filas.find(x => x.ean === ean); return f ? f.leido : 0; };
     if (r.disponible && r.confirmado) {
       obs.forEach(e => { verificados[e] = primera(e); });
@@ -988,7 +1013,8 @@
     const ver = document.getElementById('veredicto');
     if (!verif) { caja.innerHTML = ''; return; }
     if (verif.estado === 'confirmando') {
-      caja.innerHTML = `<div class="verif-txt"><span class="mini-sp"></span> Confirmando las observaciones con una 2.ª lectura…</div>`;
+      caja.innerHTML = `<div class="verif-txt"><span class="mini-sp"></span> Confirmando las observaciones con una 2.ª lectura…
+        <a href="#" onclick="event.preventDefault(); verif && verif.saltarYa && verif.saltarYa()">Verificar yo en la hoja</a></div>`;
       return;
     }
     if (verif.estado === 'ok') {

@@ -702,6 +702,19 @@ function confirmarObservaciones(fotos, leidos, observados, pin, oc) {
   return contrastarLecturas_(leidos, segunda, observados);
 }
 
+/**
+ * 2.ª lectura de UNA foto con un lector distinto al de la 1.ª. La app llama a esta función por cada
+ * foto que tiene observaciones, varias a la vez, para que no tarde ni pase el límite de 6 minutos de
+ * Apps Script. Primero el OCR de Drive (rápido y gratis); Gemini y Claude solo si los otros fallan.
+ */
+function segundaLectura(b64, mime, fuente, pin, oc) {
+  validarPin_(pin);
+  const primero = { Vision: 'vision', 'OCR.space': 'ocrspace', OCR: 'drive', Gemini: 'gemini', Claude: 'claude' }[fuente];
+  const otros = ['drive', 'ocrspace', 'vision', 'gemini', 'claude'].filter(x => x !== primero);
+  const r = leerFotoInterna_(b64, mime, otros, oc);
+  return { fuente: r.fuente, lineas: r.lineas.map(l => ({ ean: l.ean, cantidad: l.cantidad })) };
+}
+
 /** Compara dos lecturas solo en los códigos indicados. */
 function contrastarLecturas_(primera, segunda, eans) {
   const suma = lista => {
