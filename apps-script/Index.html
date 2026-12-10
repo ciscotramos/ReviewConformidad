@@ -419,12 +419,39 @@
      el número (oscuro) se conserva. El resultado va en gris, que es lo que usan los lectores. */
   function quitarSello(ctx, w, h) {
     const img = ctx.getImageData(0, 0, w, h), d = img.data, n = w * h;
-    const gris = new Float32Array(n), m = new Uint8Array(n);
+    const gris = new Float32Array(n), frio = new Float32Array(n), m = new Uint8Array(n);
     for (let i = 0, p = 0; i < n; i++, p += 4) {
       const r = d[p], g = d[p + 1], b = d[p + 2];
       gris[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-      if ((g + b) / 2 - r > 6 && gris[i] > 70) m[i] = 1;
+      frio[i] = (g + b) / 2 - r;                       // cuánto más azul/celeste que rojo
     }
+    // El tono de la foto cambia con la luz (de noche, con LED o flash, todo puede salir azulado, y a veces
+    // solo una parte de la hoja): se mide el tono del papel ALREDEDOR de cada punto (ventana de ±40 px) y
+    // solo se considera sello lo que es bastante más azul que ese papel.
+    const RP = 40, W1p = w + 1;
+    const SF = new Float64Array(W1p * (h + 1)), CF = new Float64Array(W1p * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let fs = 0, fc = 0;
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x, ok = gris[i] > 120 ? 1 : 0;
+        fs += frio[i] * ok; fc += ok;
+        SF[(y + 1) * W1p + x + 1] = SF[y * W1p + x + 1] + fs;
+        CF[(y + 1) * W1p + x + 1] = CF[y * W1p + x + 1] + fc;
+      }
+    }
+    const cajaP = (A, x0, y0, x1, y1) => A[y1 * W1p + x1] - A[y0 * W1p + x1] - A[y1 * W1p + x0] + A[y0 * W1p + x0];
+    let marcados = 0;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = y * w + x;
+      if (gris[i] <= 70) continue;
+      const x0 = Math.max(0, x - RP), x1 = Math.min(w, x + RP + 1), y0 = Math.max(0, y - RP), y1 = Math.min(h, y + RP + 1);
+      const c = cajaP(CF, x0, y0, x1, y1);
+      const tono = c > 20 ? cajaP(SF, x0, y0, x1, y1) / c : 0;
+      if (frio[i] - tono > 14) { m[i] = 1; marcados++; }
+    }
+    // El sello ocupa poco de la hoja. Si "sello" sale en más del 6 % de la foto, la luz engañó a la
+    // detección: mejor no tocar la foto que borrar texto.
+    if (marcados > n * 0.06) return false;
     // se agranda 1 px la zona del sello para no dejar bordes, sin tocar lo muy oscuro
     const m2 = new Uint8Array(n);
     for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
@@ -457,6 +484,7 @@
       d[p] = d[p + 1] = d[p + 2] = v;
     }
     ctx.putImageData(img, 0, 0);
+    return true;
   }
 
   function comprimir(archivo) {
@@ -474,7 +502,7 @@
         ctx.drawImage(img, 0, 0, c.width, c.height);
         const url = c.toDataURL('image/jpeg', 0.85);        // la foto tal cual: es la que se ve en la app
         let lectura = url;
-        try { quitarSello(ctx, c.width, c.height); lectura = c.toDataURL('image/jpeg', 0.85); } catch (x) {}
+        try { if (quitarSello(ctx, c.width, c.height)) lectura = c.toDataURL('image/jpeg', 0.85); } catch (x) {}
         res({ url, b64: lectura.split(',')[1], mime: 'image/jpeg' });
       };
       img.src = src;
